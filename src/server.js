@@ -409,13 +409,13 @@ app.put('/api/admin/sops/:id', admin, wrap(async (req, res) => {
 app.get('/api/admin/courses', admin, wrap(async (req, res) => res.json(await all('SELECT * FROM courses ORDER BY country, university LIMIT 2000'))));
 const COURSE_COLS = ['university', 'course', 'country', 'level', 'field', 'tuition_inr', 'living_inr', 'duration_months', 'min_percent', 'ielts', 'intakes', 'deadline', 'post_study_work', 'scholarship', 'url'];
 const courseVals = (b) => COURSE_COLS.map((k) => (b[k] === '' || b[k] === undefined ? null : b[k]));
-app.post('/api/admin/courses', admin, wrap(async (req, res) => {
+app.post('/api/admin/courses', admin, wrap(async (req, res) => { require('./seo').clearSeoCache();
   const b = req.body || {}; if (!b.university || !b.course || !b.country || !b.level || !b.field) return bad(res, 'University, course, country, level and field are required');
   if (b.id) await q(`UPDATE courses SET ${COURSE_COLS.map((k, i) => `${k}=$${i + 1}`).join(', ')}, is_sample=false, updated_at=now() WHERE id=$${COURSE_COLS.length + 1}`, [...courseVals(b), b.id]);
   else await q(`INSERT INTO courses (${COURSE_COLS.join(',')}) VALUES (${COURSE_COLS.map((_, i) => '$' + (i + 1)).join(',')})`, courseVals(b));
   res.json({ ok: true });
 }));
-app.delete('/api/admin/courses/:id', admin, wrap(async (req, res) => { await q('DELETE FROM courses WHERE id=$1', [req.params.id]); res.json({ ok: true }); }));
+app.delete('/api/admin/courses/:id', admin, wrap(async (req, res) => { require('./seo').clearSeoCache(); await q('DELETE FROM courses WHERE id=$1', [req.params.id]); res.json({ ok: true }); }));
 app.delete('/api/admin/sample-courses', admin, wrap(async (req, res) => { const r = await q('DELETE FROM courses WHERE is_sample'); res.json({ deleted: r.rowCount }); }));
 function parseCsv(text) {
   const rows = []; let row = []; let cell = ''; let quoted = false;
@@ -429,7 +429,7 @@ function parseCsv(text) {
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows.filter((r) => r.some((c) => c.trim()));
 }
-app.post('/api/admin/courses/import', admin, wrap(async (req, res) => {
+app.post('/api/admin/courses/import', admin, wrap(async (req, res) => { require('./seo').clearSeoCache();
   const rows = parseCsv(String(req.body.csv || '')); if (rows.length < 2) return bad(res, 'Paste a CSV with a header row');
   const head = rows[0].map((h) => h.trim().toLowerCase());
   let n = 0; const errors = [];
@@ -441,7 +441,7 @@ app.post('/api/admin/courses/import', admin, wrap(async (req, res) => {
   res.json({ imported: n, errors: errors.slice(0, 20) });
 }));
 app.get('/api/admin/rules', admin, wrap(async (req, res) => res.json(await all('SELECT * FROM country_rules ORDER BY country'))));
-app.put('/api/admin/rules/:country', admin, wrap(async (req, res) => {
+app.put('/api/admin/rules/:country', admin, wrap(async (req, res) => { require('./seo').clearSeoCache();
   const b = req.body || {};
   const checklist = Array.isArray(b.checklist) ? b.checklist : String(b.checklist || '').split('\n').map((s) => s.trim()).filter(Boolean);
   const n = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
@@ -775,6 +775,10 @@ app.post('/api/me/depart/item', auth(), wrap(async (req, res) => {
   await q('INSERT INTO visa_items (user_id, country, item, done) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id, country, item) DO UPDATE SET done=$4', [req.user.id, 'depart:' + req.body.country, String(req.body.item).slice(0, 200), !!req.body.done]);
   res.json({ ok: true });
 }));
+
+// ---------- SEO pages ----------
+const SEO = require('./seo');
+SEO.register(app, wrap);
 
 // ---------- pages ----------
 const pub = path.join(__dirname, '..', 'public');
