@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlyStudies — My journey</title>
+<link rel="stylesheet" href="/css/fs.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="side" aria-label="App">
+    <a class="brand" href="#dashboard"><span class="logo">FS</span><b class="h" style="font-size:18px">FlyStudies</b></a>
+    <a class="nav" href="#dashboard">Dashboard</a>
+    <a class="nav" href="#profile">Profile</a>
+    <a class="nav" href="#courses">Course finder</a>
+    <a class="nav" href="#shortlist">Shortlist</a>
+    <a class="nav" href="#docs">Documents</a>
+    <a class="nav" href="#sop">SOP studio</a>
+    <a class="nav" href="#apps">Applications</a>
+    <a class="nav" href="#visa">Visa &amp; funds</a>
+    <a class="nav" href="#ask">Ask FlyStudies</a>
+    <div class="foot" style="margin-top:auto;padding:12px 8px 0;display:flex;flex-direction:column;gap:8px">
+      <span class="small" id="who" style="color:#CBD5E1"></span>
+      <button class="btn alt sm" onclick="FS.logout()">Sign out</button>
+    </div>
+  </nav>
+  <main class="main" id="view" tabindex="-1"><div class="empty">Loading…</div></main>
+</div>
+<dialog id="dlg"></dialog>
+<script src="/js/fs.js"></script>
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const V = $('#view');
+const ME = { user: null, workspace: null };
+const opt = (arr, sel) => arr.map((x) => `<option ${String(x) === String(sel ?? '') ? 'selected' : ''}>${FS.esc(x)}</option>`).join('');
+const head = (t, sub = '', right = '') => `<div class="top"><div class="stack" style="gap:4px"><h1 style="font-size:26px">${t}</h1>${sub ? `<p class="muted">${sub}</p>` : ''}</div>${right}</div>`;
+
+const views = {
+  async dashboard() {
+    const d = await FS.api('/api/me/dashboard');
+    const high = d.flags.filter((f) => f.level === 'high').length;
+    V.innerHTML = head(`Hi ${FS.esc((ME.user.name || '').split(' ')[0])}`, `Stage ${d.stage} of 10 · ${FS.esc(d.stages[d.stage - 1])}${ME.workspace ? ' · Consultant: ' + FS.esc(ME.workspace.name) : ''}`) + `
+    <div class="grid-2">
+      <div class="card" style="background:var(--ink);color:#fff;border-color:var(--ink)">
+        <span class="small" style="color:#FDBA74;font-weight:700">NEXT ACTION</span>
+        <b style="font-size:19px">${FS.esc(d.next.title)}</b>${d.next.fix ? `<span style="color:#CBD5E1" class="small">${FS.esc(d.next.fix)}</span>` : ''}
+        <a class="btn amber" href="#${d.next.go}" style="align-self:flex-start">Go</a>
+      </div>
+      <div class="card"><div class="row"><b>Profile strength</b><span class="pill ${d.score.score >= 80 ? 'ok' : 'warn'}">${d.score.score}%</span></div>
+        <div class="bar"><i style="width:${d.score.score}%"></i></div>
+        ${d.score.missing.length ? `<p class="muted small">Missing: ${FS.esc(d.score.missing.slice(0, 4).join(', '))}${d.score.missing.length > 4 ? '…' : ''}</p><a class="btn alt sm" href="#profile" style="align-self:flex-start">Complete profile</a>` : '<p class="muted small">Great, your profile is complete.</p>'}
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card"><b>Your journey</b>${d.stages.map((s, i) => `<div class="stage"><span>${i + 1}. ${FS.esc(s)}</span><span class="pill ${i + 1 < d.stage ? 'ok' : i + 1 === d.stage ? 'info' : ''}">${i + 1 < d.stage ? 'Done' : i + 1 === d.stage ? 'Now' : 'Next'}</span></div>`).join('')}</div>
+      <div class="stack">
+        <div class="card"><div class="row"><b>AI checks</b><span class="pill ${high ? 'bad' : 'ok'}">${high ? high + ' to fix now' : 'No urgent problems'}</span></div>
+          ${d.flags.slice(0, 5).map(FS.flag).join('') || '<p class="muted">Nothing to fix right now.</p>'}
+          ${d.flags.length > 5 ? `<p class="muted small">+${d.flags.length - 5} more in Documents and Visa.</p>` : ''}</div>
+        ${d.notifications.length ? `<div class="card"><b>Updates</b>${d.notifications.map((n) => `<p class="small">• ${FS.esc(n.message)} <span class="muted">${FS.date(n.created_at)}</span></p>`).join('')}</div>` : ''}
+      </div>
+    </div>`;
+  },
+
+  async profile() {
+    const { data: p, score } = await FS.api('/api/me/profile');
+    const cs = p.countries || [];
+    V.innerHTML = head('Your profile', 'This drives course matching and every AI check. Use your real details.', `<span class="pill ${score.score >= 80 ? 'ok' : 'warn'}">Strength ${score.score}%</span>`) + `
+    <form id="pf" class="stack">
+      <div class="card"><b>About you</b><div class="grid">
+        <label class="f">Full name (exactly as on passport)<input name="name" value="${FS.esc(p.name)}"></label>
+        <label class="f">Date of birth<input type="date" name="dob" value="${FS.esc(p.dob)}"></label>
+        <label class="f">City<input name="city" value="${FS.esc(p.city)}"></label>
+        <label class="f">Passport<select name="passport"><option value="">Select</option>${['yes', 'applied', 'no'].map((x) => `<option value="${x}" ${p.passport === x ? 'selected' : ''}>${x === 'yes' ? 'I have a passport' : x === 'applied' ? 'Applied' : 'Not yet'}</option>`).join('')}</select></label>
+      </div></div>
+      <div class="card"><b>Education</b><div class="grid">
+        <label class="f">Highest qualification<input name="highest_qual" placeholder="e.g. B.Tech CSE" value="${FS.esc(p.highest_qual)}"></label>
+        <label class="f">Score type<select name="score_type"><option value="percent" ${p.score_type === 'percent' ? 'selected' : ''}>Percentage</option><option value="cgpa10" ${p.score_type === 'cgpa10' ? 'selected' : ''}>CGPA (out of 10)</option><option value="cgpa4" ${p.score_type === 'cgpa4' ? 'selected' : ''}>GPA (out of 4)</option></select></label>
+        <label class="f">Score<input name="score" type="number" step="0.01" value="${FS.esc(p.score)}"></label>
+        <label class="f">Year of passing<input name="pass_year" type="number" value="${FS.esc(p.pass_year)}"></label>
+        <label class="f">Backlogs<input name="backlogs" type="number" min="0" value="${FS.esc(p.backlogs)}"></label>
+        <label class="f">Work experience (years)<input name="work_years" type="number" min="0" step="0.5" value="${FS.esc(p.work_years)}"></label>
+        <label class="f">Study gap (years)<input name="gap_years" type="number" min="0" step="0.5" value="${FS.esc(p.gap_years)}"></label>
+        <label class="f">Reason for gap<input name="gap_reason" placeholder="e.g. Worked at … / prepared for …" value="${FS.esc(p.gap_reason)}"></label>
+      </div></div>
+      <div class="card"><b>Goals</b><div class="grid">
+        <label class="f">I want to study<select name="target_level"><option value="">Select</option>${opt(LEVELS, p.target_level)}</select></label>
+        <label class="f">Field<select name="field"><option value="">Select</option>${opt(FIELDS, p.field)}</select></label>
+        <label class="f">Target intake<input type="month" name="intake" value="${FS.esc(p.intake)}"></label>
+        <label class="f">Budget per year, tuition + living (₹)<input name="budget_inr" type="number" step="50000" placeholder="e.g. 3000000" value="${FS.esc(p.budget_inr)}"></label>
+      </div>
+      <span class="f small" style="font-weight:600">Preferred countries</span>
+      <div class="chips" id="cty">${COUNTRIES.map((c) => `<button type="button" class="chip ${cs.includes(c) ? 'on' : ''}" data-c="${FS.esc(c)}" aria-pressed="${cs.includes(c)}">${FS.esc(c)}</button>`).join('')}</div></div>
+      <div class="card"><b>English test</b><div class="grid">
+        <label class="f">Test<select name="english_test"><option value="">Not taken yet</option>${opt(['IELTS', 'PTE', 'TOEFL', 'Duolingo'], p.english_test)}</select></label>
+        <label class="f">Overall score<input name="english_score" type="number" step="0.5" value="${FS.esc(p.english_score)}"></label>
+      </div></div>
+      <button class="btn" type="submit" style="align-self:flex-start">Save profile</button>
+    </form>`;
+    $('#cty').onclick = (e) => { const b = e.target.closest('[data-c]'); if (b) { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); } };
+    $('#pf').onsubmit = async (e) => {
+      e.preventDefault();
+      const body = FS.form(e.target); body.countries = [...document.querySelectorAll('#cty .on')].map((b) => b.dataset.c);
+      const r = await FS.busy(e.submitter, () => FS.api('/api/me/profile', { method: 'PUT', body }));
+      FS.toast(`Saved · profile strength ${r.score.score}%`);
+      if (r.flags.length) { const box = document.createElement('div'); box.className = 'card'; box.innerHTML = '<b>AI noticed</b>' + r.flags.map(FS.flag).join(''); $('#pf').prepend(box); box.scrollIntoView({ behavior: 'smooth' }); }
+    };
+  },
+
+  async courses() {
+    const sp = new URLSearchParams(location.hash.split('?')[1] || '');
+    V.innerHTML = head('Course finder', 'Ranked by fit for your profile and budget. Update your profile for better matches.') + `
+      <form id="cf" class="card"><div class="grid">
+        <label class="f">Country<select name="country"><option value="">My preferred countries</option>${opt(COUNTRIES, sp.get('country'))}</select></label>
+        <label class="f">Level<select name="level"><option value="">Any</option>${opt(LEVELS, sp.get('level'))}</select></label>
+        <label class="f">Search<input name="q" placeholder="course or university" value="${FS.esc(sp.get('q'))}"></label>
+      </div><button class="btn sm" style="align-self:flex-start">Search</button></form><div id="list" class="stack"><div class="empty">Loading…</div></div>`;
+    $('#cf').onsubmit = (e) => { e.preventDefault(); location.hash = 'courses?' + new URLSearchParams(FS.form(e.target)).toString(); };
+    const list = await FS.api('/api/courses?' + sp.toString());
+    $('#list').innerHTML = list.length ? list.map(courseCard).join('') : '<div class="card empty">No courses found. Try another country or level.</div>';
+    bindShortlist();
+  },
+
+  async shortlist() {
+    const list = await FS.api('/api/me/shortlist');
+    const b = (k) => list.filter((c) => c.bucket === k).length;
+    V.innerHTML = head('Your shortlist', 'A balanced list has ambitious, moderate and safe choices.') +
+      (list.length ? `<div class="chips"><span class="pill bad">Ambitious ${b('Ambitious')}</span><span class="pill warn">Moderate ${b('Moderate')}</span><span class="pill ok">Safe ${b('Safe')}</span></div>
+      ${list.length < 5 ? '<div class="flag medium"><b>Add more choices</b><span class="why">Most students apply to 5–8 courses to get at least 2–3 offers.</span></div>' : ''}
+      ${!b('Safe') ? '<div class="flag medium"><b>No safe choice yet</b><span class="why">Add at least 2 courses where your admit chance is High.</span></div>' : ''}
+      <div class="tbl"><table><tr><th>Course</th><th>Country</th><th>Total / yr</th><th>Fit</th><th>Chance</th><th>Type</th><th></th></tr>
+      ${list.map((c) => `<tr><td><b>${FS.esc(c.course)}</b><br><span class="muted small">${FS.esc(c.university)}${c.is_sample ? ' · demo data' : ''}</span></td><td>${FS.esc(c.country)}</td><td>${FS.inr(c.total_inr)}</td><td>${c.fit}%</td><td>${c.chance}</td><td><span class="pill ${c.bucket === 'Safe' ? 'ok' : c.bucket === 'Moderate' ? 'warn' : 'bad'}">${c.bucket}</span></td>
+      <td style="white-space:nowrap"><button class="btn sm" data-apply="${c.id}">Start application</button> <button class="btn alt sm" data-un="${c.id}" aria-label="Remove ${FS.esc(c.course)}">Remove</button></td></tr>`).join('')}</table></div>`
+        : '<div class="card empty">No courses yet. <a href="#courses">Open the course finder</a> and tap "Shortlist".</div>');
+    V.querySelectorAll('[data-un]').forEach((b) => b.onclick = async () => { await FS.api('/api/me/shortlist/' + b.dataset.un, { method: 'DELETE' }); views.shortlist(); });
+    V.querySelectorAll('[data-apply]').forEach((b) => b.onclick = async () => { await FS.api('/api/me/apps', { method: 'POST', body: { course_id: b.dataset.apply } }); FS.toast('Added to Applications'); location.hash = 'apps'; });
+  },
+
+  async docs() {
+    const d = await FS.api('/api/me/docs');
+    V.innerHTML = head('Document vault', 'Upload each document and type the key details. The AI cross-checks names, dates and expiry across all of them.', '<button class="btn" id="add">+ Upload document</button>') + `
+      <div class="card"><div class="row"><b>AI auto-correct</b><span class="pill ${d.flags.some((f) => f.level === 'high') ? 'bad' : d.flags.length ? 'warn' : 'ok'}">${d.flags.length ? d.flags.length + ' to review' : 'All consistent'}</span></div>${d.flags.map(FS.flag).join('') || '<p class="muted">No problems found in your documents.</p>'}</div>
+      <div class="tbl"><table><tr><th>Document</th><th>Details entered</th><th>Status</th><th></th></tr>
+      ${d.docs.map((x) => `<tr><td><b>${FS.esc(x.doc_type)}</b><br><span class="muted small">${FS.date(x.created_at)}</span></td><td class="small">${Object.entries(x.fields || {}).filter(([, v]) => v).map(([k, v]) => `${FS.esc(k.replace('_', ' '))}: <b>${FS.esc(v)}</b>`).join('<br>') || '<span class="muted">—</span>'}</td>
+      <td><span class="pill ${x.status === 'verified' ? 'ok' : x.status === 'rejected' ? 'bad' : ''}">${FS.esc(x.status)}</span>${x.review_note ? `<br><span class="small">${FS.esc(x.review_note)}</span>` : ''}</td>
+      <td style="white-space:nowrap">${x.file_name ? `<a class="btn alt sm" href="/api/docs/${x.id}/file" target="_blank" rel="noopener">View</a> ` : ''}<button class="btn alt sm" data-del="${x.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty">No documents yet.</td></tr>'}</table></div>`;
+    $('#add').onclick = () => docDialog(d.types);
+    V.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Delete this document?')) { await FS.api('/api/me/docs/' + b.dataset.del, { method: 'DELETE' }); views.docs(); } });
+  },
+
+  async sop() {
+    const list = await FS.api('/api/me/sops');
+    const id = (location.hash.split('?id=')[1] || '').trim();
+    const cur = list.find((s) => String(s.id) === id) || { kind: 'SOP', target: '', answers: {}, body: '' };
+    const a = cur.answers || {};
+    const Q = [['moment', 'What moment or experience made you choose this field?'], ['background', 'What did you study, build or achieve so far? (projects, internships, results)'], ['why_course', 'Why this course? What do you want to learn?'], ['why_university', 'Why this university? (a module, lab, professor or project)'], ['why_country', 'Why this country?'], ['career', 'Your career goal after the course (role, industry, return plans)']];
+    V.innerHTML = head('SOP studio', 'Answer in your own words. Draft, then improve until the checker is happy.') + `
+      ${list.length ? `<div class="chips">${list.map((s) => `<a class="chip ${String(s.id) === id ? 'on' : ''}" style="display:inline-flex;align-items:center;text-decoration:none" href="#sop?id=${s.id}">${FS.esc(s.kind)} · ${FS.esc(s.target || 'untitled')}</a>`).join('')}<a class="chip" style="display:inline-flex;align-items:center;text-decoration:none" href="#sop">+ New</a></div>` : ''}
+      <div class="grid-2" style="align-items:start">
+        <form id="sf" class="card">
+          <div class="grid"><label class="f">Type<select name="kind">${opt(['SOP', 'LOR', 'Resume', 'Gap letter'], cur.kind)}</select></label>
+          <label class="f">University / course<input name="target" value="${FS.esc(cur.target)}" placeholder="e.g. Univ. of Leeds MSc Data Science"></label></div>
+          ${Q.map(([k, l]) => `<label class="f">${l}<textarea name="${k}" style="min-height:70px">${FS.esc(a[k])}</textarea></label>`).join('')}
+          <button class="btn alt" type="button" id="draft">Draft from my answers</button>
+        </form>
+        <div class="stack">
+          <div class="card"><label class="f">Your ${FS.esc(cur.kind)}<textarea id="body" style="min-height:360px">${FS.esc(cur.body)}</textarea></label>
+            <div class="row"><span class="muted small" id="wc"></span><span class="pill ${cur.status === 'approved' ? 'ok' : cur.status === 'review' ? 'info' : ''}">${FS.esc(cur.status || 'draft')}</span></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="check">Check it</button><button class="btn alt" id="save">Save</button>${ME.workspace ? '<button class="btn alt" id="review">Send to counsellor</button>' : ''}</div></div>
+          <div id="res"></div>
+        </div>
+      </div>`;
+    const body = $('#body'); const wc = () => { $('#wc').textContent = body.value.split(/\s+/).filter(Boolean).length + ' words'; }; wc(); body.oninput = wc;
+    const payload = (status) => { const f = FS.form($('#sf')); return { id: cur.id, kind: f.kind, target: f.target, answers: Object.fromEntries(Q.map(([k]) => [k, f[k]])), body: body.value, status }; };
+    const save = async (status) => { const r = await FS.api('/api/me/sops', { method: 'POST', body: payload(status) }); if (!cur.id) location.hash = 'sop?id=' + r.id; return r; };
+    $('#draft').onclick = async (e) => {
+      const f = payload(); if (Object.values(f.answers).join('').trim().length < 80) return FS.toast('Write a few lines in the answers first');
+      const r = await FS.busy(e.target, () => FS.api('/api/me/sops/draft', { method: 'POST', body: { answers: f.answers, target: f.target } }));
+      body.value = r.body; wc(); FS.toast(r.ai ? 'Draft ready. Now edit it in your own voice.' : 'Draft built from your answers. Edit and expand it.');
+    };
+    $('#check').onclick = async (e) => {
+      const r = await FS.busy(e.target, () => FS.api('/api/me/sops/check', { method: 'POST', body: { body: body.value, target: FS.form($('#sf')).target } }));
+      $('#res').innerHTML = `<div class="card"><div class="row"><b>Checker</b><span class="pill ${r.ok ? 'ok' : 'warn'}">${r.ok ? 'Looks good' : r.issues.length + ' to improve'}</span></div>
+        <div class="row small"><span>Words: <b>${r.words}</b></span><span>Originality: <b>${r.originality}%</b></span></div>
+        ${r.coverage.map((c) => `<div class="row small"><span>${c.k}</span><span class="pill ${c.ok ? 'ok' : 'bad'}">${c.ok ? 'Covered' : 'Missing'}</span></div>`).join('')}
+        ${r.issues.map((i) => `<p class="small">• ${FS.esc(i)}</p>`).join('')}</div>`;
+    };
+    $('#save').onclick = async (e) => { await FS.busy(e.target, () => save()); FS.toast('Saved'); };
+    if ($('#review')) $('#review').onclick = async (e) => { await FS.busy(e.target, () => save('review')); FS.toast('Sent to your counsellor'); };
+  },
+
+  async apps() {
+    const list = await FS.api('/api/me/apps');
+    const S = ['Not started', 'In progress', 'Submitted', 'Under review', 'Offer - conditional', 'Offer - unconditional', 'Accepted & deposit paid', 'Rejected'];
+    V.innerHTML = head('Applications', 'One card per university. Update the status as you go; we warn you before deadlines.', '<button class="btn" id="add">+ Add</button>') +
+      (list.length ? `<div class="grid">${list.map((a) => {
+        const days = a.deadline ? Math.round((new Date(a.deadline) - new Date()) / 86400000) : null;
+        return `<form class="card" data-id="${a.id}"><div class="row"><b>${FS.esc(a.title)}</b>${days !== null ? `<span class="pill ${days < 0 ? 'bad' : days <= 14 ? 'warn' : ''}">${days < 0 ? 'Deadline passed' : days + ' days left'}</span>` : ''}</div>
+          <input type="hidden" name="title" value="${FS.esc(a.title)}">
+          <label class="f">Status<select name="status">${opt(S, a.status)}</select></label>
+          <label class="f">Deadline<input type="date" name="deadline" value="${a.deadline ? a.deadline.slice(0, 10) : ''}"></label>
+          <label class="f">Portal link<input name="portal_url" value="${FS.esc(a.portal_url)}" placeholder="https://"></label>
+          <label class="f" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="fee_paid" ${a.fee_paid ? 'checked' : ''} style="width:20px;min-height:20px"> Application fee paid</label>
+          <label class="f">Notes<input name="notes" value="${FS.esc(a.notes)}"></label>
+          <div style="display:flex;gap:8px"><button class="btn sm">Save</button><button class="btn alt sm" type="button" data-del="${a.id}">Delete</button>${a.portal_url ? `<a class="btn alt sm" href="${FS.esc(a.portal_url)}" target="_blank" rel="noopener">Open portal</a>` : ''}</div></form>`;
+      }).join('')}</div>` : '<div class="card empty">No applications yet. Add from your <a href="#shortlist">shortlist</a> or tap "+ Add".</div>');
+    $('#add').onclick = async () => { const t = prompt('University and course'); if (t) { await FS.api('/api/me/apps', { method: 'POST', body: { title: t } }); views.apps(); } };
+    V.querySelectorAll('form[data-id]').forEach((f) => f.onsubmit = async (e) => { e.preventDefault(); const b = FS.form(f); b.fee_paid = !!f.fee_paid.checked; b.id = f.dataset.id; await FS.api('/api/me/apps', { method: 'POST', body: b }); FS.toast('Saved'); });
+    V.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Delete this application?')) { await FS.api('/api/me/apps/' + b.dataset.del, { method: 'DELETE' }); views.apps(); } });
+  },
+
+  async visa() {
+    const sp = new URLSearchParams(location.hash.split('?')[1] || '');
+    const d = await FS.api('/api/me/visa' + (sp.get('country') ? '?country=' + encodeURIComponent(sp.get('country')) : ''));
+    const f = d.funds;
+    V.innerHTML = head('Visa & funds', `${FS.esc(d.rule.visa_name)} · ${d.ready} of ${d.checklist.length} ready`, `<label class="sr" for="vc">Country</label><select id="vc" style="width:auto">${opt(d.countries, d.country)}</select>`) + `
+      ${!d.rule.verified_at ? `<div class="flag medium"><b>Check the official rules</b><span class="why">${FS.esc(d.rule.notes || '')} Source: <a href="${FS.esc(d.rule.source_url)}" target="_blank" rel="noopener">official website</a>.</span></div>` : ''}
+      <div class="grid-2" style="align-items:start">
+        <div class="card"><b>Checklist</b>${d.checklist.map((c) => `<label class="f" style="flex-direction:row;align-items:center;gap:10px;font-weight:500;min-height:36px"><input type="checkbox" data-item="${FS.esc(c.item)}" ${c.done ? 'checked' : ''} style="width:20px;min-height:20px">${FS.esc(c.item)}</label>`).join('')}</div>
+        <div class="stack">
+          <div class="card"><b>Funds proof</b>
+            <div class="row small"><span>Living costs</span><b>${f.currency} ${f.living_local.toLocaleString('en-IN')}</b></div>
+            <div class="row small"><span>First-year tuition (from your shortlist)</span><b>${f.currency} ${f.tuition_local.toLocaleString('en-IN')}</b></div>
+            <div class="row"><span>Required total</span><b>${FS.inr(f.required_inr)}</b></div>
+            <div class="row"><span>You have entered</span><b>${FS.inr(f.available_inr)}</b></div>
+            ${f.available_inr ? `<span class="pill ${f.ok ? 'ok' : 'bad'}" style="align-self:flex-start">${f.ok ? 'Enough' : 'Short by ' + FS.inr(f.short_inr)}</span>` : ''}
+            ${f.hold_days ? `<p class="muted small">Keep funds for ${f.hold_days} consecutive days before applying.</p>` : ''}
+            ${f.note ? `<p class="muted small">${FS.esc(f.note)}</p>` : ''}
+            <p class="muted small">Amounts come from your bank statements and loan letters in Documents.</p></div>
+          <div class="card"><b>Red-flag scan</b>${d.flags.map(FS.flag).join('') || '<p class="muted">No red flags found.</p>'}</div>
+        </div>
+      </div>`;
+    $('#vc').onchange = (e) => { location.hash = 'visa?country=' + encodeURIComponent(e.target.value); };
+    V.querySelectorAll('[data-item]').forEach((c) => c.onchange = () => FS.api('/api/me/visa/item', { method: 'POST', body: { country: d.country, item: c.dataset.item, done: c.checked } }));
+  },
+
+  async ask() {
+    V.innerHTML = head('Ask FlyStudies', 'Quick answers about your journey. For your exact case, talk to a counsellor.') + `
+      <div class="card" style="min-height:320px"><div id="chat" class="stack" style="gap:10px"><div class="bubble bot">Hi! Ask me about courses, documents, SOP, funds proof or visa steps.</div></div></div>
+      <div class="chips">${["What's my next step?", 'How much funds do I need?', 'How do I explain my study gap?', 'Can I work part-time?'].map((x) => `<button class="chip" data-q="${FS.esc(x)}">${FS.esc(x)}</button>`).join('')}</div>
+      <form id="af" class="row" style="flex-wrap:nowrap"><label class="sr" for="aq">Question</label><input id="aq" placeholder="Type your question" autocomplete="off"><button class="btn">Ask</button></form>
+      <button class="btn alt" id="help" style="align-self:flex-start">Talk to a counsellor</button>`;
+    const chat = $('#chat');
+    const ask = async (qq) => {
+      chat.insertAdjacentHTML('beforeend', `<div class="bubble me">${FS.esc(qq)}</div>`);
+      const r = await FS.api('/api/me/assistant', { method: 'POST', body: { question: qq } }).catch(() => null);
+      if (r) chat.insertAdjacentHTML('beforeend', `<div class="bubble bot">${FS.esc(r.answer)}</div>`);
+    };
+    V.querySelectorAll('[data-q]').forEach((b) => b.onclick = () => ask(b.dataset.q));
+    $('#af').onsubmit = (e) => { e.preventDefault(); const v = $('#aq').value.trim(); if (v) { $('#aq').value = ''; ask(v); } };
+    $('#help').onclick = async (e) => { const m = prompt('What do you need help with?'); if (m !== null) { await FS.busy(e.target, () => FS.api('/api/me/help', { method: 'POST', body: { message: m } })); FS.toast('Sent. A counsellor will contact you on WhatsApp.'); } };
+  },
+};
+
+function courseCard(c) {
+  return `<div class="card"><div class="row"><b>${FS.esc(c.course)}</b><span class="pill ${c.fit >= 75 ? 'ok' : c.fit >= 55 ? 'warn' : 'bad'}">Fit ${c.fit}%</span></div>
+    <span class="muted small">${FS.esc(c.university)} · ${FS.esc(c.country)} · ${FS.esc(c.level)} · ${c.duration_months ? c.duration_months + ' months' : ''}${c.is_sample ? ' · <b>demo data</b>' : ''}</span>
+    <div class="row small"><span>Admit chance: <b>${c.chance}</b></span><span>Total / year ≈ <b>${FS.inr(c.total_inr)}</b></span><span>IELTS ${FS.esc(c.ielts || '—')}</span><span>Intakes: ${FS.esc(c.intakes || '—')}</span></div>
+    ${c.post_study_work ? `<span class="small">Post-study work: ${FS.esc(c.post_study_work)}</span>` : ''}
+    ${c.reasons.length ? `<span class="small" style="color:var(--green)">✓ ${FS.esc(c.reasons.join(' · '))}</span>` : ''}
+    ${c.warnings.length ? `<span class="small" style="color:var(--red)">! ${FS.esc(c.warnings.join(' · '))}</span>` : ''}
+    <div style="display:flex;gap:8px"><button class="btn sm ${c.shortlisted ? 'alt' : ''}" data-sl="${c.id}" data-on="${c.shortlisted ? 1 : 0}">${c.shortlisted ? 'Shortlisted ✓' : 'Shortlist'}</button>${c.url ? `<a class="btn alt sm" href="${FS.esc(c.url)}" target="_blank" rel="noopener">Course page</a>` : ''}</div></div>`;
+}
+function bindShortlist() {
+  V.querySelectorAll('[data-sl]').forEach((b) => b.onclick = async () => {
+    const on = b.dataset.on === '1';
+    await FS.api('/api/me/shortlist/' + b.dataset.sl, { method: on ? 'DELETE' : 'POST' });
+    b.dataset.on = on ? '0' : '1'; b.textContent = on ? 'Shortlist' : 'Shortlisted ✓'; b.classList.toggle('alt', !on);
+  });
+}
+function docDialog(types) {
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<form class="card" method="dialog" id="df"><h2 class="h" style="font-size:20px">Upload document</h2>
+    <label class="f">Document type<select name="doc_type">${opt(types)}</select></label>
+    <label class="f">File (PDF or photo, max 5 MB)<input type="file" name="file" accept="application/pdf,image/*"></label>
+    <p class="muted small">Type the details exactly as printed. The AI compares them across all your documents.</p>
+    <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+      <label class="f">Name on document<input name="name"></label><label class="f">Date of birth<input type="date" name="dob"></label>
+      <label class="f">Document number<input name="number"></label><label class="f">Issue / test date<input type="date" name="issue_date"></label>
+      <label class="f">Expiry date<input type="date" name="expiry_date"></label><label class="f">Statement date<input type="date" name="statement_date"></label>
+      <label class="f" style="grid-column:1/-1">Amount shown (₹, for bank / loan)<input type="number" name="amount" min="0"></label>
+    </div>
+    <div style="display:flex;gap:8px"><button class="btn" value="ok">Upload</button><button class="btn alt" value="cancel" formnovalidate>Cancel</button></div></form>`;
+  dlg.showModal();
+  $('#df').onsubmit = async (e) => {
+    if (e.submitter && e.submitter.value === 'cancel') return;
+    e.preventDefault();
+    const f = e.target; const fd = new FormData();
+    fd.append('doc_type', f.doc_type.value);
+    if (f.file.files[0]) fd.append('file', f.file.files[0]);
+    const fields = {}; ['name', 'dob', 'number', 'issue_date', 'expiry_date', 'statement_date', 'amount'].forEach((k) => { if (f[k].value) fields[k] = f[k].value; });
+    fd.append('fields', JSON.stringify(fields));
+    await FS.busy(e.submitter, () => FS.api('/api/me/docs', { method: 'POST', body: fd }));
+    dlg.close(); FS.toast('Uploaded and checked'); views.docs();
+  };
+}
+
+async function route() {
+  const name = (location.hash.slice(1).split('?')[0]) || 'dashboard';
+  document.querySelectorAll('.side a.nav').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + name));
+  V.innerHTML = '<div class="empty">Loading…</div>';
+  try { await (views[name] || views.dashboard)(); } catch (e) { if (e.message !== 'auth') V.innerHTML = `<div class="card empty">Could not load. ${FS.esc(e.message)}</div>`; }
+  V.focus({ preventScroll: true }); window.scrollTo(0, 0);
+}
+(async () => {
+  const me = await FS.api('/api/auth/me'); Object.assign(ME, me);
+  if (['consultant', 'counsellor'].includes(me.user.role)) location.href = '/consultant';
+  $('#who').textContent = me.user.name;
+  window.addEventListener('hashchange', route); route();
+})();
+</script>
+</body>
+</html>

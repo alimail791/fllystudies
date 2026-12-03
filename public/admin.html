@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlyStudies — Admin</title>
+<link rel="stylesheet" href="/css/fs.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="side" aria-label="Admin">
+    <a class="brand" href="#overview"><span class="logo">FS</span><b class="h" style="font-size:18px">Admin</b></a>
+    <a class="nav" href="#overview">Overview</a>
+    <a class="nav" href="#courses">Universities &amp; courses</a>
+    <a class="nav" href="#rules">Country rules</a>
+    <a class="nav" href="#leads">All leads</a>
+    <div class="foot" style="margin-top:auto;padding:12px 8px 0"><button class="btn alt sm" onclick="FS.logout()">Sign out</button></div>
+  </nav>
+  <main class="main" id="view" tabindex="-1"><div class="empty">Loading…</div></main>
+</div>
+<dialog id="dlg"></dialog>
+<script src="/js/fs.js"></script>
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const V = $('#view');
+const head = (t, sub = '', right = '') => `<div class="top"><div class="stack" style="gap:4px"><h1 style="font-size:26px">${t}</h1>${sub ? `<p class="muted">${sub}</p>` : ''}</div>${right}</div>`;
+const COLS = [['university', 'University'], ['course', 'Course'], ['country', 'Country'], ['level', 'Level (UG/PG/Diploma/PhD/MBBS)'], ['field', 'Field'], ['tuition_inr', 'Tuition / yr (₹)'], ['living_inr', 'Living / yr (₹)'], ['duration_months', 'Duration (months)'], ['min_percent', 'Min academic %'], ['ielts', 'IELTS'], ['intakes', 'Intakes'], ['deadline', 'Deadline'], ['post_study_work', 'Post-study work'], ['scholarship', 'Scholarship'], ['url', 'Course URL']];
+
+const views = {
+  async overview() {
+    const d = await FS.api('/api/admin/stats');
+    const n = (r) => (d.users.find((u) => u.role === r) || { n: 0 }).n;
+    V.innerHTML = head('Overview') + `<div class="grid">
+      <div class="card"><span class="muted">Students</span><span class="h" style="font-size:30px">${n('student')}</span></div>
+      <div class="card"><span class="muted">Consultants &amp; counsellors</span><span class="h" style="font-size:30px">${n('consultant') + n('counsellor')}</span></div>
+      <div class="card"><span class="muted">Workspaces</span><span class="h" style="font-size:30px">${d.workspaces.length}</span></div>
+      <div class="card"><span class="muted">Leads</span><span class="h" style="font-size:30px">${d.leads.length}</span></div></div>
+      <div class="card"><b>Consultant workspaces</b><div class="tbl" style="border:0"><table><tr><th>Name</th><th>Code</th><th>Students</th><th>Joined</th><th>Plan</th></tr>
+      ${d.workspaces.map((w) => `<tr><td><b>${FS.esc(w.name)}</b></td><td>${FS.esc(w.code)}</td><td>${w.students}</td><td>${FS.date(w.created_at)}</td><td><label class="sr" for="p${w.id}">Plan</label><select id="p${w.id}" data-ws="${w.id}" style="min-height:36px">${['trial', 'starter', 'growth', 'agency', 'paused'].map((p) => `<option ${p === w.plan ? 'selected' : ''}>${p}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="5" class="muted">None yet</td></tr>'}</table></div></div>`;
+    V.querySelectorAll('[data-ws]').forEach((s) => s.onchange = () => FS.api('/api/admin/workspaces/' + s.dataset.ws, { method: 'PUT', body: { plan: s.value } }).then(() => FS.toast('Plan updated')));
+  },
+
+  async courses() {
+    const list = await FS.api('/api/admin/courses');
+    const samples = list.filter((c) => c.is_sample).length;
+    V.innerHTML = head('Universities & courses', `${list.length} courses${samples ? ` · ${samples} demo entries` : ''}`, `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="add">+ Add course</button><button class="btn alt" id="imp">Import CSV</button>${samples ? '<button class="btn alt" id="delS">Delete demo courses</button>' : ''}</div>`) +
+      `${samples ? '<div class="flag medium"><b>Replace demo courses before launch</b><span class="why">Demo entries are marked "demo data" to students. Import your real course list with CSV, then delete the demo courses.</span></div>' : ''}
+      <div class="tbl"><table><tr><th>Course</th><th>Country</th><th>Level</th><th>Tuition</th><th>Living</th><th>IELTS</th><th>Updated</th><th></th></tr>
+      ${list.map((c) => `<tr><td><b>${FS.esc(c.course)}</b><br><span class="muted small">${FS.esc(c.university)}${c.is_sample ? ' · demo' : ''}</span></td><td>${FS.esc(c.country)}</td><td>${FS.esc(c.level)}</td><td>${FS.inr(c.tuition_inr)}</td><td>${FS.inr(c.living_inr)}</td><td>${FS.esc(c.ielts || '—')}</td><td class="small">${FS.date(c.updated_at)}</td>
+      <td style="white-space:nowrap"><button class="btn alt sm" data-edit="${c.id}">Edit</button> <button class="btn alt sm" data-del="${c.id}">Delete</button></td></tr>`).join('')}</table></div>`;
+    $('#add').onclick = () => courseDialog({});
+    $('#imp').onclick = importDialog;
+    if ($('#delS')) $('#delS').onclick = async () => { if (confirm('Delete all demo courses?')) { const r = await FS.api('/api/admin/sample-courses', { method: 'DELETE' }); FS.toast(r.deleted + ' deleted'); views.courses(); } };
+    V.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => courseDialog(list.find((c) => String(c.id) === b.dataset.edit)));
+    V.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Delete this course?')) { await FS.api('/api/admin/courses/' + b.dataset.del, { method: 'DELETE' }); views.courses(); } });
+  },
+
+  async rules() {
+    const list = await FS.api('/api/admin/rules');
+    V.innerHTML = head('Country rules', 'These power the visa checklist, funds calculator and red-flag scan. Verify each against the official source and tick "verified".') +
+      list.map((r) => `<form class="card" data-c="${FS.esc(r.country)}"><div class="row"><b style="font-size:17px">${FS.esc(r.country)}</b><span class="pill ${r.verified_at ? 'ok' : 'bad'}">${r.verified_at ? 'Verified ' + FS.date(r.verified_at) : 'Not verified'}</span></div>
+        <div class="grid">
+          <label class="f">Visa name<input name="visa_name" value="${FS.esc(r.visa_name)}"></label>
+          <label class="f">Currency<input name="currency" value="${FS.esc(r.currency)}"></label>
+          <label class="f">₹ per 1 ${FS.esc(r.currency)}<input name="inr_rate" type="number" step="0.01" value="${FS.esc(r.inr_rate)}"></label>
+          <label class="f">Living per month (local)<input name="living_per_month" type="number" value="${FS.esc(r.living_per_month)}"></label>
+          <label class="f">Living months counted<input name="living_months" type="number" value="${FS.esc(r.living_months)}"></label>
+          <label class="f">Fixed yearly funds (local)<input name="fixed_funds" type="number" value="${FS.esc(r.fixed_funds)}"></label>
+          <label class="f">Funds hold days<input name="funds_hold_days" type="number" value="${FS.esc(r.funds_hold_days)}"></label>
+          <label class="f">Max statement age (days)<input name="statement_max_age_days" type="number" value="${FS.esc(r.statement_max_age_days)}"></label>
+          <label class="f">Official source URL<input name="source_url" value="${FS.esc(r.source_url)}"></label>
+        </div>
+        <label class="f">Checklist (one item per line)<textarea name="checklist">${FS.esc((r.checklist || []).join('\n'))}</textarea></label>
+        <label class="f">Notes shown to students<textarea name="notes" style="min-height:60px">${FS.esc(r.notes)}</textarea></label>
+        <label class="f" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="verified" ${r.verified_at ? 'checked' : ''} style="width:20px;min-height:20px"> I checked these values on the official source today</label>
+        <button class="btn sm" style="align-self:flex-start">Save ${FS.esc(r.country)}</button></form>`).join('');
+    V.querySelectorAll('form[data-c]').forEach((f) => f.onsubmit = async (e) => { e.preventDefault(); const b = FS.form(f); b.verified = f.verified.checked; await FS.api('/api/admin/rules/' + encodeURIComponent(f.dataset.c), { method: 'PUT', body: b }); FS.toast('Saved'); views.rules(); });
+  },
+
+  async leads() {
+    const d = await FS.api('/api/admin/stats');
+    V.innerHTML = head('All leads', 'Website enquiries without a consultant code come here.') + `<div class="tbl"><table><tr><th>Name</th><th>Mobile</th><th>Interest</th><th>Source</th><th>Consultant</th><th>Date</th><th></th></tr>
+      ${d.leads.map((l) => `<tr><td><b>${FS.esc(l.name)}</b></td><td>${FS.esc(l.phone)}</td><td>${FS.esc(l.interest || '—')}</td><td>${FS.esc(l.source)}</td><td>${FS.esc(l.workspace || 'FlyStudies direct')}</td><td class="small">${FS.date(l.created_at)}</td><td><a class="btn alt sm" target="_blank" rel="noopener" href="https://wa.me/91${FS.esc(l.phone)}">WhatsApp</a></td></tr>`).join('') || '<tr><td colspan="7" class="muted">No leads yet</td></tr>'}</table></div>`;
+  },
+};
+
+function courseDialog(c) {
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<form class="card" id="cf"><h2 class="h" style="font-size:20px">${c.id ? 'Edit' : 'Add'} course</h2><div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+    ${COLS.map(([k, l]) => k === 'country' ? `<label class="f">${l}<select name="country">${COUNTRIES.map((x) => `<option ${x === c.country ? 'selected' : ''}>${x}</option>`).join('')}</select></label>`
+      : k === 'level' ? `<label class="f">Level<select name="level">${LEVELS.map((x) => `<option ${x === c.level ? 'selected' : ''}>${x}</option>`).join('')}</select></label>`
+      : k === 'field' ? `<label class="f">Field<select name="field">${FIELDS.map((x) => `<option ${x === c.field ? 'selected' : ''}>${x}</option>`).join('')}</select></label>`
+      : `<label class="f">${l}<input name="${k}" value="${FS.esc(c[k])}"></label>`).join('')}</div>
+    <div style="display:flex;gap:8px"><button class="btn">Save</button><button class="btn alt" type="button" id="cx">Cancel</button></div></form>`;
+  dlg.showModal(); $('#cx').onclick = () => dlg.close();
+  $('#cf').onsubmit = async (e) => { e.preventDefault(); await FS.api('/api/admin/courses', { method: 'POST', body: { ...FS.form(e.target), id: c.id } }); dlg.close(); views.courses(); };
+}
+function importDialog() {
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<form class="card" id="if"><h2 class="h" style="font-size:20px">Import courses (CSV)</h2>
+    <p class="small">First row must be the header. Required: university, course, country, level, field. Optional: ${COLS.slice(5).map((c) => c[0]).join(', ')}.</p>
+    <p class="small muted">Field must be one of: ${FIELDS.join(' / ')}. Money in rupees per year.</p>
+    <label class="f">Paste CSV<textarea name="csv" style="min-height:220px" placeholder="university,course,country,level,field,tuition_inr,living_inr,ielts&#10;University of X,MSc Data Science,United Kingdom,PG,Computer Science & Data,2500000,1200000,6.5"></textarea></label>
+    <label class="f">…or choose a .csv file<input type="file" accept=".csv,text/csv" id="cfile"></label>
+    <div style="display:flex;gap:8px"><button class="btn">Import</button><button class="btn alt" type="button" id="cx">Cancel</button></div><div id="ires"></div></form>`;
+  dlg.showModal(); $('#cx').onclick = () => dlg.close();
+  $('#cfile').onchange = async (e) => { const f = e.target.files[0]; if (f) $('#if').csv.value = await f.text(); };
+  $('#if').onsubmit = async (e) => { e.preventDefault(); const r = await FS.busy(e.submitter, () => FS.api('/api/admin/courses/import', { method: 'POST', body: { csv: e.target.csv.value } })); $('#ires').innerHTML = `<p><b>${r.imported} imported</b></p>${r.errors.map((x) => `<p class="small">${FS.esc(x)}</p>`).join('')}`; views.courses(); };
+}
+
+async function route() {
+  const name = (location.hash.slice(1).split('?')[0]) || 'overview';
+  document.querySelectorAll('.side a.nav').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + name));
+  V.innerHTML = '<div class="empty">Loading…</div>';
+  try { await (views[name] || views.overview)(); } catch (e) { if (e.message !== 'auth') V.innerHTML = `<div class="card empty">${FS.esc(e.message)}</div>`; }
+}
+FS.api('/api/auth/me').then((me) => { if (me.user.role !== 'admin') { location.href = '/app'; return; } window.addEventListener('hashchange', route); route(); });
+</script>
+</body>
+</html>

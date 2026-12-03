@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in — FlyStudies</title>
+<link rel="stylesheet" href="/css/fs.css">
+</head>
+<body>
+<main class="wrap" style="max-width:460px;padding-top:40px;padding-bottom:40px">
+  <a href="/" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);margin-bottom:22px"><span class="logo">FS</span><b class="h" style="font-size:22px">FlyStudies</b></a>
+  <div class="card" style="padding:22px">
+    <div class="chips" role="tablist">
+      <button class="chip" id="tLogin" type="button" role="tab">Sign in</button>
+      <button class="chip" id="tReg" type="button" role="tab">Create account</button>
+    </div>
+
+    <form id="login" class="stack">
+      <h1 class="h" style="font-size:24px">Welcome back</h1>
+      <label class="f">Mobile number<input name="phone" inputmode="numeric" autocomplete="tel" required placeholder="10-digit mobile"></label>
+      <label class="f">Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn" type="submit">Sign in</button>
+    </form>
+
+    <form id="reg" class="stack" hidden>
+      <h1 class="h" style="font-size:24px">Start free</h1>
+      <div class="chips" aria-label="I am a">
+        <button class="chip on" type="button" data-role="student">I'm a student</button>
+        <button class="chip" type="button" data-role="consultant">I'm a consultant</button>
+      </div>
+      <label class="f">Full name (as on passport)<input name="name" required autocomplete="name"></label>
+      <label class="f">Mobile number<input name="phone" inputmode="numeric" autocomplete="tel" required placeholder="10-digit mobile"></label>
+      <label class="f">Email (optional)<input name="email" type="email" autocomplete="email"></label>
+      <label class="f">Create password (6+ characters)<input name="password" type="password" autocomplete="new-password" minlength="6" required></label>
+      <label class="f" id="codeWrap">Consultant code (optional)<input name="workspace_code" placeholder="e.g. RAISE-2027"></label>
+      <label class="f" id="wsWrap" hidden>Consultancy name<input name="workspace_name" placeholder="e.g. Raise Overseas"></label>
+      <button class="btn" type="submit">Create account</button>
+      <p class="muted small">By continuing you agree that FlyStudies does not guarantee admission or visa outcomes.</p>
+    </form>
+  </div>
+</main>
+<script src="/js/fs.js"></script>
+<script>
+const P = new URLSearchParams(location.search);
+let role = P.get('role') === 'consultant' ? 'consultant' : 'student';
+const show = (reg) => { document.getElementById('login').hidden = reg; document.getElementById('reg').hidden = !reg; document.getElementById('tLogin').classList.toggle('on', !reg); document.getElementById('tReg').classList.toggle('on', reg); };
+document.getElementById('tLogin').onclick = () => show(false);
+document.getElementById('tReg').onclick = () => show(true);
+const setRole = (r) => { role = r; document.querySelectorAll('[data-role]').forEach(b => b.classList.toggle('on', b.dataset.role === r)); document.getElementById('codeWrap').hidden = r !== 'student'; document.getElementById('wsWrap').hidden = r !== 'consultant'; };
+document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => setRole(b.dataset.role));
+setRole(role); show(P.get('mode') === 'register');
+if (P.get('code')) document.querySelector('[name=workspace_code]').value = P.get('code');
+const go = (r) => { const next = P.get('next'); location.href = next && next.startsWith('/') ? next : (r === 'admin' ? '/admin' : ['consultant','counsellor'].includes(r) ? '/consultant' : '/app'); };
+document.getElementById('login').addEventListener('submit', async (e) => { e.preventDefault(); const r = await FS.busy(e.submitter, () => FS.api('/api/auth/login', { method: 'POST', body: FS.form(e.target) })); go(r.role); });
+document.getElementById('reg').addEventListener('submit', async (e) => { e.preventDefault(); const r = await FS.busy(e.submitter, () => FS.api('/api/auth/register', { method: 'POST', body: { ...FS.form(e.target), role } })); go(r.role); });
+</script>
+</body>
+</html>

@@ -1,0 +1,446 @@
+const path = require('path');
+const crypto = require('crypto');
+const express = require('express');
+const helmet = require('helmet');
+const compression = require('compression');
+const cookieParser = require('cookie-parser');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const multer = require('multer');
+const { q, one, all, migrate } = require('./db');
+const C = require('./checks');
+const AI = require('./ai');
+
+const app = express();
+const SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
+const ADMIN_PHONES = (process.env.ADMIN_PHONES || '').split(',').map((s) => s.trim()).filter(Boolean);
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+app.set('trust proxy', 1);
+app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
+app.use(compression());
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+
+// ---------- helpers ----------
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
+const cleanPhone = (p) => String(p || '').replace(/\D/g, '').slice(-10);
+const hits = new Map();
+function limit(key, max, windowMs) {
+  const now = Date.now(); const arr = (hits.get(key) || []).filter((t) => now - t < windowMs);
+  arr.push(now); hits.set(key, arr); return arr.length > max;
+}
+function setSession(res, user) {
+  const token = jwt.sign({ id: user.id }, SECRET, { expiresIn: '30d' });
+  res.cookie('fs_session', token, { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 30 * 86400000 });
+}
+const auth = (...roles) => wrap(async (req, res, next) => {
+  try {
+    const { id } = jwt.verify(req.cookies.fs_session || '', SECRET);
+    const u = await one('SELECT id, name, phone, email, role, workspace_id FROM users WHERE id=$1', [id]);
+    if (!u) return bad(res, 'Please sign in', 401);
+    if (roles.length && !roles.includes(u.role)) return bad(res, 'Not allowed', 403);
+    req.user = u; next();
+  } catch { return bad(res, 'Please sign in', 401); }
+});
+const staff = auth('consultant', 'counsellor', 'admin');
+
+async function studentContext(uid) {
+  const prof = await one('SELECT data, stage FROM profiles WHERE user_id=$1', [uid]);
+  const profile = (prof && prof.data) || {};
+  const docs = await all('SELECT id, doc_type, fields, file_name, status, review_note, created_at FROM documents WHERE user_id=$1 ORDER BY created_at', [uid]);
+  const sops = await all('SELECT * FROM sops WHERE user_id=$1 ORDER BY updated_at DESC', [uid]);
+  const apps = await all('SELECT a.*, c.university, c.country FROM applications a LEFT JOIN courses c ON c.id=a.course_id WHERE a.user_id=$1 ORDER BY deadline NULLS LAST', [uid]);
+  const shortlist = await all('SELECT c.* FROM shortlist s JOIN courses c ON c.id=s.course_id WHERE s.user_id=$1', [uid]);
+  const country = (profile.countries && profile.countries[0]) || (shortlist[0] && shortlist[0].country);
+  const rule = country ? await one('SELECT * FROM country_rules WHERE country=$1', [country]) : null;
+  const computed = C.computeStage({ profile, shortlistCount: shortlist.length, docs, sops, apps });
+  const stage = prof && prof.stage > 0 ? prof.stage : computed;
+  const flags = [...C.profileFlags(profile), ...C.documentChecks(docs, profile, rule)];
+  const now = new Date();
+  apps.forEach((a) => {
+    if (a.deadline && !/submitted|offer|review|accepted|reject/i.test(a.status)) {
+      const d = Math.round((new Date(a.deadline) - now) / 86400000);
+      if (d <= 14) flags.push({ level: d <= 3 ? 'high' : 'medium', area: 'Applications', title: d < 0 ? `${a.title}: deadline passed` : `${a.title}: closes in ${d} day${d === 1 ? '' : 's'}`, why: 'Late applications are usually not accepted.', fix: 'Finish and submit it now.' });
+    }
+  });
+  const order = { high: 0, medium: 1, low: 2 }; flags.sort((a, b) => order[a.level] - order[b.level]);
+  return { profile, docs, sops, apps, shortlist, rule, stage, flags, score: C.profileScore(profile) };
+}
+
+function nextAction(ctx) {
+  const high = ctx.flags.find((f) => f.level === 'high');
+  if (high) return { title: high.title, fix: high.fix, go: high.area === 'Documents' ? 'docs' : high.area === 'Applications' ? 'apps' : high.area === 'Funds' ? 'visa' : 'profile' };
+  const map = { 1: ['Complete your profile', 'profile'], 2: ['Shortlist 5–8 courses', 'courses'], 3: ['Add your English test score', 'profile'], 4: ['Upload your documents', 'docs'], 5: ['Write your SOP', 'sop'], 6: ['Start your applications', 'apps'], 7: ['Track offers in Applications', 'apps'], 8: ['Plan payments & funds proof', 'visa'], 9: ['Prepare your visa file', 'visa'], 10: ['Pre-departure checklist', 'visa'] };
+  const [title, go] = map[ctx.stage] || map[1];
+  return { title, fix: '', go };
+}
+
+// ---------- auth ----------
+app.post('/api/auth/register', wrap(async (req, res) => {
+  if (limit('reg:' + req.ip, 10, 3600e3)) return bad(res, 'Too many attempts, try later', 429);
+  const { name, password, role = 'student', workspace_code, workspace_name, email } = req.body || {};
+  const phone = cleanPhone(req.body.phone);
+  if (!name || phone.length !== 10 || !password || password.length < 6) return bad(res, 'Enter name, 10-digit mobile and a password of 6+ characters');
+  if (await one('SELECT 1 FROM users WHERE phone=$1', [phone])) return bad(res, 'This mobile is already registered. Please sign in.');
+  let wsId = null; let finalRole = role === 'consultant' ? 'consultant' : 'student';
+  if (finalRole === 'consultant') {
+    const code = (String(workspace_name || name).replace(/[^A-Za-z]/g, '').slice(0, 6).toUpperCase() || 'FLY') + '-' + crypto.randomInt(1000, 9999);
+    const ws = await one('INSERT INTO workspaces (name, code) VALUES ($1,$2) RETURNING id', [workspace_name || `${name}'s consultancy`, code]);
+    wsId = ws.id;
+  } else if (workspace_code) {
+    const ws = await one('SELECT id FROM workspaces WHERE upper(code)=upper($1)', [workspace_code.trim()]);
+    if (!ws) return bad(res, 'Consultant code not found. Check it or leave it empty.');
+    wsId = ws.id;
+  }
+  if (ADMIN_PHONES.includes(phone)) finalRole = 'admin';
+  const hash = await bcrypt.hash(password, 10);
+  const u = await one('INSERT INTO users (name, phone, email, password_hash, role, workspace_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, name, role', [name.trim(), phone, email || null, hash, finalRole, wsId]);
+  await q('INSERT INTO profiles (user_id, data, stage) VALUES ($1,$2,0)', [u.id, JSON.stringify({ name: name.trim() })]);
+  setSession(res, u); res.json({ ok: true, role: u.role });
+}));
+
+app.post('/api/auth/login', wrap(async (req, res) => {
+  const phone = cleanPhone(req.body.phone);
+  if (limit('login:' + phone, 8, 15 * 60e3)) return bad(res, 'Too many attempts, wait 15 minutes', 429);
+  const u = await one('SELECT * FROM users WHERE phone=$1', [phone]);
+  if (!u || !(await bcrypt.compare(String(req.body.password || ''), u.password_hash))) return bad(res, 'Wrong mobile or password', 401);
+  if (ADMIN_PHONES.includes(phone) && u.role !== 'admin') { await q("UPDATE users SET role='admin' WHERE id=$1", [u.id]); u.role = 'admin'; }
+  setSession(res, u); res.json({ ok: true, role: u.role });
+}));
+app.post('/api/auth/logout', (req, res) => { res.clearCookie('fs_session'); res.json({ ok: true }); });
+app.get('/api/auth/me', auth(), wrap(async (req, res) => {
+  const ws = req.user.workspace_id ? await one('SELECT name, code, brand_color FROM workspaces WHERE id=$1', [req.user.workspace_id]) : null;
+  res.json({ user: req.user, workspace: ws });
+}));
+
+// ---------- public ----------
+app.get('/api/public/config', (req, res) => res.json({ whatsapp: process.env.WHATSAPP_NUMBER || '', ai: !!process.env.ANTHROPIC_API_KEY }));
+app.get('/api/public/countries', wrap(async (req, res) => res.json(await all('SELECT country, visa_name, currency FROM country_rules ORDER BY country'))));
+app.post('/api/public/leads', wrap(async (req, res) => {
+  if (limit('lead:' + req.ip, 5, 3600e3)) return bad(res, 'Too many requests', 429);
+  const { name, interest, email, workspace_code, source } = req.body || {};
+  const phone = cleanPhone(req.body.phone);
+  if (!name || phone.length !== 10) return bad(res, 'Enter your name and 10-digit mobile');
+  let wsId = null;
+  if (workspace_code) { const ws = await one('SELECT id FROM workspaces WHERE upper(code)=upper($1)', [workspace_code]); wsId = ws && ws.id; }
+  const score = /this month|urgent|next intake|ready/i.test(interest || '') ? 'hot' : 'warm';
+  await q('INSERT INTO leads (workspace_id, name, phone, email, interest, source, score) VALUES ($1,$2,$3,$4,$5,$6,$7)', [wsId, name, phone, email || null, interest || null, source || 'website', score]);
+  res.json({ ok: true });
+}));
+app.post('/api/public/quick-match', wrap(async (req, res) => {
+  const p = req.body || {};
+  const courses = await all('SELECT * FROM courses' + (p.countries && p.countries.length ? ' WHERE country = ANY($1)' : ''), p.countries && p.countries.length ? [p.countries] : []);
+  const m = C.matchCourses(p, courses);
+  res.json({ count: m.filter((c) => c.fit >= 60).length, top: m.slice(0, 3).map((c) => ({ course: c.course, country: c.country, fit: c.fit, chance: c.chance, total_inr: c.total_inr, is_sample: c.is_sample })) });
+}));
+app.post('/api/public/funds', wrap(async (req, res) => {
+  const rule = await one('SELECT * FROM country_rules WHERE country=$1', [req.body.country]);
+  if (!rule) return bad(res, 'Pick a country');
+  res.json(C.fundsCheck(rule, req.body));
+}));
+
+// ---------- student ----------
+app.get('/api/me/dashboard', auth(), wrap(async (req, res) => {
+  const ctx = await studentContext(req.user.id);
+  const notes = await all('SELECT message, created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 5', [req.user.id]);
+  res.json({ stage: ctx.stage, stages: C.STAGES, score: ctx.score, flags: ctx.flags, next: nextAction(ctx), counts: { shortlist: ctx.shortlist.length, docs: ctx.docs.length, sops: ctx.sops.length, apps: ctx.apps.length }, notifications: notes, profile: ctx.profile });
+}));
+app.get('/api/me/profile', auth(), wrap(async (req, res) => {
+  const p = await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]);
+  const data = (p && p.data) || {};
+  res.json({ data, score: C.profileScore(data), flags: C.profileFlags(data) });
+}));
+app.put('/api/me/profile', auth(), wrap(async (req, res) => {
+  const allowed = ['name', 'dob', 'city', 'highest_qual', 'score', 'score_type', 'pass_year', 'backlogs', 'gap_years', 'gap_reason', 'work_years', 'target_level', 'field', 'countries', 'intake', 'budget_inr', 'english_test', 'english_score', 'passport', 'duration_months', 'parent_phone'];
+  const data = {}; for (const k of allowed) if (req.body[k] !== undefined) data[k] = req.body[k];
+  await q("INSERT INTO profiles (user_id, data) VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET data = profiles.data || $2::jsonb, updated_at=now()", [req.user.id, JSON.stringify(data)]);
+  const p = await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]);
+  res.json({ data: p.data, score: C.profileScore(p.data), flags: C.profileFlags(p.data) });
+}));
+
+app.get('/api/courses', auth(), wrap(async (req, res) => {
+  const p = (await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]) || {}).data || {};
+  const f = { ...p };
+  if (req.query.country) f.countries = [req.query.country];
+  const where = []; const args = [];
+  if (req.query.country) { args.push(req.query.country); where.push(`country=$${args.length}`); }
+  else if (p.countries && p.countries.length) { args.push(p.countries); where.push(`country = ANY($${args.length})`); }
+  if (req.query.level) { args.push(req.query.level); where.push(`level=$${args.length}`); }
+  if (req.query.q) { args.push('%' + req.query.q + '%'); where.push(`(course ILIKE $${args.length} OR university ILIKE $${args.length})`); }
+  const rows = await all(`SELECT * FROM courses ${where.length ? 'WHERE ' + where.join(' AND ') : ''} LIMIT 500`, args);
+  const sl = new Set((await all('SELECT course_id FROM shortlist WHERE user_id=$1', [req.user.id])).map((r) => r.course_id));
+  res.json(C.matchCourses(f, rows).slice(0, 60).map((c) => ({ ...c, shortlisted: sl.has(c.id) })));
+}));
+app.get('/api/me/shortlist', auth(), wrap(async (req, res) => {
+  const p = (await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]) || {}).data || {};
+  const rows = await all('SELECT c.* FROM shortlist s JOIN courses c ON c.id=s.course_id WHERE s.user_id=$1', [req.user.id]);
+  const m = C.matchCourses(p, rows);
+  const tag = (c) => (c.chance === 'High' ? 'Safe' : c.chance === 'Medium' ? 'Moderate' : 'Ambitious');
+  res.json(m.map((c) => ({ ...c, bucket: tag(c) })));
+}));
+app.post('/api/me/shortlist/:id', auth(), wrap(async (req, res) => { await q('INSERT INTO shortlist (user_id, course_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.user.id, req.params.id]); res.json({ ok: true }); }));
+app.delete('/api/me/shortlist/:id', auth(), wrap(async (req, res) => { await q('DELETE FROM shortlist WHERE user_id=$1 AND course_id=$2', [req.user.id, req.params.id]); res.json({ ok: true }); }));
+
+// documents
+const DOC_TYPES = ['Passport', '10th marksheet', '12th marksheet', 'Degree certificate', 'Transcripts', 'English test report', 'Bank statement', 'Loan sanction letter', 'Resume', 'LOR', 'Experience letter', 'Name affidavit', 'Offer letter', 'Other'];
+app.get('/api/me/docs', auth(), wrap(async (req, res) => {
+  const ctx = await studentContext(req.user.id);
+  res.json({ types: DOC_TYPES, docs: ctx.docs, flags: ctx.flags.filter((f) => ['Documents', 'Funds'].includes(f.area)) });
+}));
+app.post('/api/me/docs', auth(), upload.single('file'), wrap(async (req, res) => {
+  const type = req.body.doc_type; if (!DOC_TYPES.includes(type)) return bad(res, 'Choose a document type');
+  let fields = {}; try { fields = JSON.parse(req.body.fields || '{}'); } catch { /* ignore */ }
+  const f = req.file;
+  if (f && !/^(application\/pdf|image\/(png|jpe?g|webp))$/.test(f.mimetype)) return bad(res, 'Upload a PDF or photo (JPG/PNG)');
+  await q('INSERT INTO documents (user_id, doc_type, fields, file_name, mime, file) VALUES ($1,$2,$3,$4,$5,$6)', [req.user.id, type, JSON.stringify(fields), f && f.originalname, f && f.mimetype, f && f.buffer]);
+  res.json({ ok: true });
+}));
+app.put('/api/me/docs/:id', auth(), wrap(async (req, res) => {
+  await q("UPDATE documents SET fields=$1, status='uploaded' WHERE id=$2 AND user_id=$3", [JSON.stringify(req.body.fields || {}), req.params.id, req.user.id]); res.json({ ok: true });
+}));
+app.delete('/api/me/docs/:id', auth(), wrap(async (req, res) => { await q('DELETE FROM documents WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]); res.json({ ok: true }); }));
+app.get('/api/docs/:id/file', auth(), wrap(async (req, res) => {
+  const d = await one('SELECT d.file, d.mime, d.file_name, d.user_id, u.workspace_id FROM documents d JOIN users u ON u.id=d.user_id WHERE d.id=$1', [req.params.id]);
+  if (!d || !d.file) return bad(res, 'Not found', 404);
+  const me = req.user;
+  const allowed = d.user_id === me.id || me.role === 'admin' || (['consultant', 'counsellor'].includes(me.role) && me.workspace_id && me.workspace_id === d.workspace_id);
+  if (!allowed) return bad(res, 'Not allowed', 403);
+  res.setHeader('Content-Type', d.mime || 'application/octet-stream');
+  res.setHeader('Content-Disposition', `inline; filename="${(d.file_name || 'document').replace(/"/g, '')}"`);
+  res.send(d.file);
+}));
+
+// SOP
+app.get('/api/me/sops', auth(), wrap(async (req, res) => res.json(await all('SELECT * FROM sops WHERE user_id=$1 ORDER BY updated_at DESC', [req.user.id]))));
+app.post('/api/me/sops', auth(), wrap(async (req, res) => {
+  const { id, kind = 'SOP', target = '', answers = {}, body = '', status } = req.body || {};
+  let row;
+  if (id) row = await one('UPDATE sops SET kind=$1, target=$2, answers=$3, body=$4, status=COALESCE($5,status), updated_at=now() WHERE id=$6 AND user_id=$7 RETURNING *', [kind, target, JSON.stringify(answers), body, status || null, id, req.user.id]);
+  else row = await one('INSERT INTO sops (user_id, kind, target, answers, body) VALUES ($1,$2,$3,$4,$5) RETURNING *', [req.user.id, kind, target, JSON.stringify(answers), body]);
+  res.json(row);
+}));
+app.post('/api/me/sops/draft', auth(), wrap(async (req, res) => {
+  const p = (await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]) || {}).data || {};
+  if (limit('draft:' + req.user.id, 20, 86400e3)) return bad(res, 'Daily draft limit reached', 429);
+  res.json(await AI.draftSop(req.body.answers || {}, req.body.target || '', p));
+}));
+app.post('/api/me/sops/check', auth(), wrap(async (req, res) => {
+  const others = (await all('SELECT body FROM sops WHERE user_id<>$1 AND length(body)>300 ORDER BY updated_at DESC LIMIT 300', [req.user.id])).map((r) => r.body);
+  res.json(C.sopCheck(req.body.body || '', req.body.target || '', others));
+}));
+app.delete('/api/me/sops/:id', auth(), wrap(async (req, res) => { await q('DELETE FROM sops WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]); res.json({ ok: true }); }));
+
+// applications
+app.get('/api/me/apps', auth(), wrap(async (req, res) => res.json((await studentContext(req.user.id)).apps)));
+app.post('/api/me/apps', auth(), wrap(async (req, res) => {
+  const b = req.body || {};
+  let title = b.title;
+  if (b.course_id && !title) { const c = await one('SELECT university, course FROM courses WHERE id=$1', [b.course_id]); title = c && `${c.university} · ${c.course}`; }
+  if (!title) return bad(res, 'Add a title');
+  if (b.id) await q('UPDATE applications SET title=$1, status=$2, deadline=$3, fee_paid=$4, portal_url=$5, notes=$6, updated_at=now() WHERE id=$7 AND user_id=$8', [title, b.status || 'Not started', b.deadline || null, !!b.fee_paid, b.portal_url || null, b.notes || null, b.id, req.user.id]);
+  else await q('INSERT INTO applications (user_id, course_id, title, status, deadline, portal_url) VALUES ($1,$2,$3,$4,$5,$6)', [req.user.id, b.course_id || null, title, b.status || 'Not started', b.deadline || null, b.portal_url || null]);
+  res.json({ ok: true });
+}));
+app.delete('/api/me/apps/:id', auth(), wrap(async (req, res) => { await q('DELETE FROM applications WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]); res.json({ ok: true }); }));
+
+// visa
+app.get('/api/me/visa', auth(), wrap(async (req, res) => {
+  const ctx = await studentContext(req.user.id);
+  const country = req.query.country || (ctx.rule && ctx.rule.country) || 'United Kingdom';
+  const rule = await one('SELECT * FROM country_rules WHERE country=$1', [country]);
+  if (!rule) return bad(res, 'Unknown country');
+  const done = new Set((await all('SELECT item FROM visa_items WHERE user_id=$1 AND country=$2 AND done', [req.user.id, country])).map((r) => r.item));
+  const checklist = rule.checklist.map((item) => ({ item, done: done.has(item) }));
+  const bank = ctx.docs.filter((d) => ['Bank statement', 'Loan sanction letter'].includes(d.doc_type)).reduce((s, d) => s + (Number(d.fields.amount) || 0), 0);
+  const target = ctx.shortlist.find((c) => c.country === country);
+  const funds = C.fundsCheck(rule, { tuition_inr: target ? target.tuition_inr : 0, available_inr: bank });
+  const flags = [...C.documentChecks(ctx.docs, ctx.profile, rule), ...C.profileFlags(ctx.profile)];
+  if (funds && !funds.ok && bank > 0) flags.unshift({ level: 'high', area: 'Funds', title: `Funds proof short by about ₹${funds.short_inr.toLocaleString('en-IN')}`, why: `${country} needs about ₹${funds.required_inr.toLocaleString('en-IN')} (${funds.currency} ${funds.required_local.toLocaleString('en-IN')}) for tuition and living.`, fix: 'Add a loan top-up, a sponsor\'s statement or fixed deposits, and keep it for the required days.' });
+  if (!bank) flags.unshift({ level: 'medium', area: 'Funds', title: 'No funds proof amount entered', why: 'Add the balance on your bank statement / loan letter so we can check it.', fix: 'Open Documents and enter the amount on each bank statement or loan letter.' });
+  const countries = (await all('SELECT country FROM country_rules ORDER BY country')).map((r) => r.country);
+  res.json({ country, countries, rule: { visa_name: rule.visa_name, currency: rule.currency, source_url: rule.source_url, notes: rule.notes, verified_at: rule.verified_at, hold_days: rule.funds_hold_days }, checklist, funds, flags, ready: checklist.filter((c) => c.done).length });
+}));
+app.post('/api/me/visa/item', auth(), wrap(async (req, res) => {
+  const { country, item, done } = req.body;
+  await q('INSERT INTO visa_items (user_id, country, item, done) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id, country, item) DO UPDATE SET done=$4', [req.user.id, country, item, !!done]);
+  res.json({ ok: true });
+}));
+app.post('/api/me/funds', auth(), wrap(async (req, res) => {
+  const rule = await one('SELECT * FROM country_rules WHERE country=$1', [req.body.country]);
+  res.json(C.fundsCheck(rule, req.body));
+}));
+
+// assistant + help
+app.post('/api/me/assistant', auth(), wrap(async (req, res) => {
+  if (limit('ask:' + req.user.id, 40, 86400e3)) return bad(res, 'Daily question limit reached. Talk to a counsellor for more help.', 429);
+  const ctx = await studentContext(req.user.id);
+  const small = { stage: C.STAGES[ctx.stage - 1], profile: ctx.profile, flags: ctx.flags.slice(0, 6).map((f) => f.title), shortlist: ctx.shortlist.map((c) => `${c.course}, ${c.country}`) };
+  res.json(await AI.assistant(String(req.body.question || '').slice(0, 600), small));
+}));
+app.post('/api/me/help', auth(), wrap(async (req, res) => {
+  await q('INSERT INTO leads (workspace_id, name, phone, interest, source, score) VALUES ($1,$2,$3,$4,$5,$6)', [req.user.workspace_id, req.user.name, req.user.phone, String(req.body.message || 'Wants to talk to a counsellor').slice(0, 500), 'app-help', 'hot']);
+  res.json({ ok: true });
+}));
+
+// ---------- consultant ----------
+app.get('/api/c/overview', staff, wrap(async (req, res) => {
+  const ws = req.user.workspace_id;
+  const students = await all("SELECT id FROM users WHERE workspace_id=$1 AND role='student'", [ws]);
+  const stageCounts = Array(10).fill(0); let flagged = 0; const topFlags = [];
+  for (const s of students) {
+    const ctx = await studentContext(s.id); stageCounts[ctx.stage - 1]++;
+    const high = ctx.flags.filter((f) => f.level === 'high');
+    if (high.length) { flagged++; if (topFlags.length < 8) topFlags.push({ student_id: s.id, name: ctx.profile.name, title: high[0].title }); }
+  }
+  const leads = await one("SELECT count(*)::int AS n, count(*) FILTER (WHERE created_at > now() - interval '30 days')::int AS recent FROM leads WHERE workspace_id=$1", [ws]);
+  const ws2 = await one('SELECT name, code, plan FROM workspaces WHERE id=$1', [ws]);
+  res.json({ workspace: ws2, students: students.length, flagged, leads, stages: C.STAGES.map((k, i) => ({ k, n: stageCounts[i] })), topFlags });
+}));
+app.get('/api/c/students', staff, wrap(async (req, res) => {
+  const rows = await all("SELECT u.id, u.name, u.phone, p.data, p.counsellor_id FROM users u LEFT JOIN profiles p ON p.user_id=u.id WHERE u.workspace_id=$1 AND u.role='student' ORDER BY u.created_at DESC", [req.user.workspace_id]);
+  const out = [];
+  for (const r of rows) { const ctx = await studentContext(r.id); out.push({ id: r.id, name: r.name, phone: r.phone, countries: (r.data || {}).countries || [], intake: (r.data || {}).intake, stage: ctx.stage, stageName: C.STAGES[ctx.stage - 1], score: ctx.score.score, high: ctx.flags.filter((f) => f.level === 'high').length }); }
+  res.json(out);
+}));
+async function ownStudent(req, res) {
+  const s = await one("SELECT id, name, phone, created_at FROM users WHERE id=$1 AND role='student' AND workspace_id=$2", [req.params.id, req.user.workspace_id]);
+  if (!s) { bad(res, 'Student not found', 404); return null; } return s;
+}
+app.get('/api/c/students/:id', staff, wrap(async (req, res) => {
+  const s = await ownStudent(req, res); if (!s) return;
+  const ctx = await studentContext(s.id);
+  const notes = await all('SELECT n.body, n.created_at, u.name AS author FROM notes n LEFT JOIN users u ON u.id=n.author_id WHERE n.student_id=$1 ORDER BY n.created_at DESC', [s.id]);
+  res.json({ student: s, ...ctx, stageName: C.STAGES[ctx.stage - 1], stages: C.STAGES, notes });
+}));
+app.put('/api/c/students/:id/stage', staff, wrap(async (req, res) => {
+  const s = await ownStudent(req, res); if (!s) return;
+  const stage = Math.max(0, Math.min(10, Number(req.body.stage) || 0));
+  await q('UPDATE profiles SET stage=$1 WHERE user_id=$2', [stage, s.id]);
+  if (stage) await q('INSERT INTO notifications (user_id, kind, message) VALUES ($1,$2,$3)', [s.id, 'stage', `Your counsellor moved you to: ${C.STAGES[stage - 1]}`]);
+  res.json({ ok: true });
+}));
+app.post('/api/c/students/:id/notes', staff, wrap(async (req, res) => {
+  const s = await ownStudent(req, res); if (!s) return;
+  if (!req.body.body) return bad(res, 'Write a note');
+  await q('INSERT INTO notes (student_id, author_id, body) VALUES ($1,$2,$3)', [s.id, req.user.id, String(req.body.body).slice(0, 2000)]);
+  res.json({ ok: true });
+}));
+app.put('/api/c/docs/:id', staff, wrap(async (req, res) => {
+  const d = await one('SELECT d.id, d.user_id, d.doc_type FROM documents d JOIN users u ON u.id=d.user_id WHERE d.id=$1 AND u.workspace_id=$2', [req.params.id, req.user.workspace_id]);
+  if (!d) return bad(res, 'Not found', 404);
+  const status = ['verified', 'rejected', 'uploaded'].includes(req.body.status) ? req.body.status : 'uploaded';
+  await q('UPDATE documents SET status=$1, review_note=$2 WHERE id=$3', [status, req.body.note || null, d.id]);
+  await q('INSERT INTO notifications (user_id, kind, message) VALUES ($1,$2,$3)', [d.user_id, 'doc', `${d.doc_type}: ${status}${req.body.note ? ' — ' + req.body.note : ''}`]);
+  res.json({ ok: true });
+}));
+app.put('/api/c/sops/:id', staff, wrap(async (req, res) => {
+  const s = await one('SELECT s.id, s.user_id FROM sops s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND u.workspace_id=$2', [req.params.id, req.user.workspace_id]);
+  if (!s) return bad(res, 'Not found', 404);
+  await q('UPDATE sops SET body=COALESCE($1, body), status=COALESCE($2,status), updated_at=now() WHERE id=$3', [req.body.body || null, req.body.status || null, s.id]);
+  if (req.body.status === 'approved') await q('INSERT INTO notifications (user_id, kind, message) VALUES ($1,$2,$3)', [s.user_id, 'sop', 'Your counsellor approved your SOP.']);
+  res.json({ ok: true });
+}));
+app.get('/api/c/review', staff, wrap(async (req, res) => {
+  const docs = await all("SELECT d.id, d.doc_type, d.fields, d.status, d.file_name, d.created_at, u.name AS student, u.id AS student_id FROM documents d JOIN users u ON u.id=d.user_id WHERE u.workspace_id=$1 AND d.status='uploaded' ORDER BY d.created_at DESC LIMIT 100", [req.user.workspace_id]);
+  const sops = await all("SELECT s.id, s.kind, s.target, s.status, s.body, s.updated_at, u.name AS student, u.id AS student_id FROM sops s JOIN users u ON u.id=s.user_id WHERE u.workspace_id=$1 AND s.status='review' ORDER BY s.updated_at DESC", [req.user.workspace_id]);
+  res.json({ docs, sops });
+}));
+app.get('/api/c/leads', staff, wrap(async (req, res) => res.json(await all('SELECT * FROM leads WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 300', [req.user.workspace_id]))));
+app.post('/api/c/leads', staff, wrap(async (req, res) => {
+  const phone = cleanPhone(req.body.phone); if (!req.body.name || phone.length !== 10) return bad(res, 'Name and 10-digit mobile needed');
+  await q('INSERT INTO leads (workspace_id, name, phone, interest, source, score) VALUES ($1,$2,$3,$4,$5,$6)', [req.user.workspace_id, req.body.name, phone, req.body.interest || null, req.body.source || 'manual', req.body.score || 'warm']);
+  res.json({ ok: true });
+}));
+app.put('/api/c/leads/:id', staff, wrap(async (req, res) => {
+  await q('UPDATE leads SET status=COALESCE($1,status), score=COALESCE($2,score) WHERE id=$3 AND workspace_id=$4', [req.body.status || null, req.body.score || null, req.params.id, req.user.workspace_id]); res.json({ ok: true });
+}));
+app.put('/api/c/workspace', auth('consultant', 'admin'), wrap(async (req, res) => {
+  await q('UPDATE workspaces SET name=COALESCE($1,name), brand_color=COALESCE($2,brand_color) WHERE id=$3', [req.body.name || null, req.body.brand_color || null, req.user.workspace_id]); res.json({ ok: true });
+}));
+app.get('/api/c/team', staff, wrap(async (req, res) => res.json(await all('SELECT id, name, phone, role FROM users WHERE workspace_id=$1 AND role IN (\'consultant\',\'counsellor\') ORDER BY id', [req.user.workspace_id]))));
+app.post('/api/c/team', auth('consultant', 'admin'), wrap(async (req, res) => {
+  const phone = cleanPhone(req.body.phone);
+  if (!req.body.name || phone.length !== 10) return bad(res, 'Name and 10-digit mobile needed');
+  if (await one('SELECT 1 FROM users WHERE phone=$1', [phone])) return bad(res, 'This mobile already has an account');
+  const temp = crypto.randomBytes(4).toString('hex');
+  await q("INSERT INTO users (name, phone, password_hash, role, workspace_id) VALUES ($1,$2,$3,'counsellor',$4)", [req.body.name, phone, await bcrypt.hash(temp, 10), req.user.workspace_id]);
+  res.json({ ok: true, temp_password: temp });
+}));
+
+// ---------- admin ----------
+const admin = auth('admin');
+app.get('/api/admin/stats', admin, wrap(async (req, res) => res.json({
+  users: await all('SELECT role, count(*)::int AS n FROM users GROUP BY role'),
+  workspaces: await all('SELECT w.id, w.name, w.code, w.plan, w.created_at, (SELECT count(*)::int FROM users u WHERE u.workspace_id=w.id AND u.role=\'student\') AS students FROM workspaces w ORDER BY w.created_at DESC'),
+  leads: await all('SELECT l.*, w.name AS workspace FROM leads l LEFT JOIN workspaces w ON w.id=l.workspace_id ORDER BY l.created_at DESC LIMIT 200'),
+})));
+app.put('/api/admin/workspaces/:id', admin, wrap(async (req, res) => { await q('UPDATE workspaces SET plan=$1 WHERE id=$2', [req.body.plan, req.params.id]); res.json({ ok: true }); }));
+app.get('/api/admin/courses', admin, wrap(async (req, res) => res.json(await all('SELECT * FROM courses ORDER BY country, university LIMIT 2000'))));
+const COURSE_COLS = ['university', 'course', 'country', 'level', 'field', 'tuition_inr', 'living_inr', 'duration_months', 'min_percent', 'ielts', 'intakes', 'deadline', 'post_study_work', 'scholarship', 'url'];
+const courseVals = (b) => COURSE_COLS.map((k) => (b[k] === '' || b[k] === undefined ? null : b[k]));
+app.post('/api/admin/courses', admin, wrap(async (req, res) => {
+  const b = req.body || {}; if (!b.university || !b.course || !b.country || !b.level || !b.field) return bad(res, 'University, course, country, level and field are required');
+  if (b.id) await q(`UPDATE courses SET ${COURSE_COLS.map((k, i) => `${k}=$${i + 1}`).join(', ')}, is_sample=false, updated_at=now() WHERE id=$${COURSE_COLS.length + 1}`, [...courseVals(b), b.id]);
+  else await q(`INSERT INTO courses (${COURSE_COLS.join(',')}) VALUES (${COURSE_COLS.map((_, i) => '$' + (i + 1)).join(',')})`, courseVals(b));
+  res.json({ ok: true });
+}));
+app.delete('/api/admin/courses/:id', admin, wrap(async (req, res) => { await q('DELETE FROM courses WHERE id=$1', [req.params.id]); res.json({ ok: true }); }));
+app.delete('/api/admin/sample-courses', admin, wrap(async (req, res) => { const r = await q('DELETE FROM courses WHERE is_sample'); res.json({ deleted: r.rowCount }); }));
+function parseCsv(text) {
+  const rows = []; let row = []; let cell = ''; let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') quoted = false; else cell += ch; }
+    else if (ch === '"') quoted = true; else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim()));
+}
+app.post('/api/admin/courses/import', admin, wrap(async (req, res) => {
+  const rows = parseCsv(String(req.body.csv || '')); if (rows.length < 2) return bad(res, 'Paste a CSV with a header row');
+  const head = rows[0].map((h) => h.trim().toLowerCase());
+  let n = 0; const errors = [];
+  for (const [i, r] of rows.slice(1).entries()) {
+    const b = {}; head.forEach((h, j) => { b[h] = (r[j] || '').trim(); });
+    if (!b.university || !b.course || !b.country || !b.level || !b.field) { errors.push(`Row ${i + 2}: missing required column`); continue; }
+    await q(`INSERT INTO courses (${COURSE_COLS.join(',')}) VALUES (${COURSE_COLS.map((_, k) => '$' + (k + 1)).join(',')})`, courseVals(b)); n++;
+  }
+  res.json({ imported: n, errors: errors.slice(0, 20) });
+}));
+app.get('/api/admin/rules', admin, wrap(async (req, res) => res.json(await all('SELECT * FROM country_rules ORDER BY country'))));
+app.put('/api/admin/rules/:country', admin, wrap(async (req, res) => {
+  const b = req.body || {};
+  const checklist = Array.isArray(b.checklist) ? b.checklist : String(b.checklist || '').split('\n').map((s) => s.trim()).filter(Boolean);
+  const n = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
+  await q(`INSERT INTO country_rules (country, visa_name, currency, living_per_month, living_months, fixed_funds, inr_rate, funds_hold_days, statement_max_age_days, checklist, source_url, notes, verified_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+           ON CONFLICT (country) DO UPDATE SET visa_name=$2, currency=$3, living_per_month=$4, living_months=$5, fixed_funds=$6, inr_rate=$7, funds_hold_days=$8, statement_max_age_days=$9, checklist=$10, source_url=$11, notes=$12, verified_at=$13`,
+  [req.params.country, b.visa_name, b.currency, n(b.living_per_month), n(b.living_months), n(b.fixed_funds), n(b.inr_rate), n(b.funds_hold_days), n(b.statement_max_age_days), JSON.stringify(checklist), b.source_url || null, b.notes || null, b.verified ? new Date() : null]);
+  res.json({ ok: true });
+}));
+
+// ---------- pages ----------
+const pub = path.join(__dirname, '..', 'public');
+app.use(express.static(pub, { extensions: ['html'], maxAge: '1h' }));
+app.get('/health', (req, res) => res.json({ ok: true }));
+app.use('/api', (req, res) => bad(res, 'Not found', 404));
+app.get(['/app', '/app/*rest'], (req, res) => res.sendFile(path.join(pub, 'app.html')));
+app.get(['/consultant', '/consultant/*rest'], (req, res) => res.sendFile(path.join(pub, 'consultant.html')));
+app.get(['/admin', '/admin/*rest'], (req, res) => res.sendFile(path.join(pub, 'admin.html')));
+app.use((req, res) => res.status(404).sendFile(path.join(pub, 'index.html')));
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (err.code === 'LIMIT_FILE_SIZE') return bad(res, 'File too large (max 5 MB)');
+  bad(res, 'Something went wrong. Please try again.', 500);
+});
+
+const PORT = process.env.PORT || 3000;
+if (require.main === module) {
+  if (process.env.NODE_ENV === 'production' && SECRET === 'dev-only-change-me') { console.error('Set JWT_SECRET'); process.exit(1); }
+  migrate().then(() => app.listen(PORT, () => console.log('FlyStudies on :' + PORT))).catch((e) => { console.error(e); process.exit(1); });
+}
+module.exports = { app, migrate };

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlyStudies — Consultant panel</title>
+<link rel="stylesheet" href="/css/fs.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="side" aria-label="Consultant">
+    <a class="brand" href="#dashboard"><span class="logo" id="wsLogo">FS</span><span style="display:flex;flex-direction:column"><b style="font-size:14px" id="wsName">Consultant</b><span class="small" style="color:#CBD5E1">powered by FlyStudies</span></span></a>
+    <a class="nav" href="#dashboard">Dashboard</a>
+    <a class="nav" href="#pipeline">Pipeline</a>
+    <a class="nav" href="#students">Students</a>
+    <a class="nav" href="#review">Review queue</a>
+    <a class="nav" href="#leads">Leads</a>
+    <a class="nav" href="#settings">Team &amp; settings</a>
+    <div class="foot" style="margin-top:auto;padding:12px 8px 0;display:flex;flex-direction:column;gap:8px">
+      <span class="small" id="who" style="color:#CBD5E1"></span>
+      <button class="btn alt sm" onclick="FS.logout()">Sign out</button>
+    </div>
+  </nav>
+  <main class="main" id="view" tabindex="-1"><div class="empty">Loading…</div></main>
+</div>
+<script src="/js/fs.js"></script>
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const V = $('#view'); const ME = {};
+const head = (t, sub = '', right = '') => `<div class="top"><div class="stack" style="gap:4px"><h1 style="font-size:26px">${t}</h1>${sub ? `<p class="muted">${sub}</p>` : ''}</div>${right}</div>`;
+const joinLink = () => `${location.origin}/login?mode=register&code=${encodeURIComponent(ME.workspace.code)}`;
+
+const views = {
+  async dashboard() {
+    const d = await FS.api('/api/c/overview');
+    const max = Math.max(1, ...d.stages.map((s) => s.n));
+    V.innerHTML = head('Dashboard', `Join code <b>${FS.esc(d.workspace.code)}</b> · plan ${FS.esc(d.workspace.plan)}`, `<button class="btn" id="share">Share student join link</button>`) + `
+      <div class="grid">
+        <div class="card"><span class="muted">Active students</span><span class="h" style="font-size:32px">${d.students}</span></div>
+        <div class="card"><span class="muted">Students with urgent AI flags</span><span class="h" style="font-size:32px;color:${d.flagged ? '#B91C1C' : 'inherit'}">${d.flagged}</span></div>
+        <div class="card"><span class="muted">Leads (last 30 days)</span><span class="h" style="font-size:32px">${d.leads.recent}</span><span class="small muted">${d.leads.n} total</span></div>
+      </div>
+      <div class="grid-2">
+        <div class="card"><b>Students by stage</b>${d.stages.map((s) => `<div style="display:flex;align-items:center;gap:10px"><span style="width:160px" class="small">${FS.esc(s.k)}</span><div class="bar" style="flex:1"><i style="width:${(s.n / max) * 100}%"></i></div><b class="small" style="width:24px;text-align:right">${s.n}</b></div>`).join('')}</div>
+        <div class="card"><b>Needs action now</b>${d.topFlags.map((f) => `<a class="flag high" style="text-decoration:none;color:inherit" href="#student?id=${f.student_id}"><b>${FS.esc(f.name || 'Student')}</b><span class="why">${FS.esc(f.title)}</span></a>`).join('') || '<p class="muted">No urgent problems.</p>'}</div>
+      </div>`;
+    $('#share').onclick = () => { navigator.clipboard && navigator.clipboard.writeText(joinLink()); FS.toast('Join link copied. Share it with your students on WhatsApp.'); };
+  },
+
+  async pipeline() {
+    const list = await FS.api('/api/c/students');
+    const stages = ['Profile & goals', 'Course selection', 'Test prep', 'Documents', 'SOP / LOR / Resume', 'Applications', 'Offer letters', 'Payments', 'Visa', 'Boarding & stay'];
+    V.innerHTML = head('Pipeline', 'Students move automatically as they progress. Open a student to move them manually.') + `<div class="kanban">${stages.map((s, i) => {
+      const cards = list.filter((x) => x.stage === i + 1);
+      return `<div class="col"><div class="row"><b class="small">${i + 1}. ${FS.esc(s)}</b><span class="pill">${cards.length}</span></div>${cards.map((c) => `<a class="kcard" style="text-decoration:none" href="#student?id=${c.id}"><b class="small">${FS.esc(c.name)}</b><span class="muted small">${FS.esc((c.countries || []).join(', ') || '—')} ${c.intake ? '· ' + FS.esc(c.intake) : ''}</span>${c.high ? `<span class="pill bad" style="align-self:flex-start">${c.high} urgent</span>` : ''}</a>`).join('')}</div>`;
+    }).join('')}</div>`;
+  },
+
+  async students() {
+    const list = await FS.api('/api/c/students');
+    V.innerHTML = head('Students', `${list.length} students joined with your code`) + (list.length ? `<div class="tbl"><table><tr><th>Student</th><th>Countries</th><th>Stage</th><th>Profile</th><th>Urgent flags</th><th></th></tr>
+      ${list.map((s) => `<tr><td><b>${FS.esc(s.name)}</b><br><span class="muted small">${FS.esc(s.phone)}</span></td><td>${FS.esc((s.countries || []).join(', ') || '—')}</td><td>${FS.esc(s.stageName)}</td><td>${s.score}%</td><td>${s.high ? `<span class="pill bad">${s.high}</span>` : '<span class="pill ok">0</span>'}</td><td><a class="btn alt sm" href="#student?id=${s.id}">Open</a></td></tr>`).join('')}</table></div>`
+      : `<div class="card empty">No students yet. Share your join link:<br><b>${FS.esc(joinLink())}</b></div>`);
+  },
+
+  async student() {
+    const id = location.hash.split('?id=')[1];
+    const d = await FS.api('/api/c/students/' + id);
+    const p = d.profile || {};
+    const wa = 'https://wa.me/91' + d.student.phone;
+    V.innerHTML = head(FS.esc(p.name || d.student.name), `${FS.esc(p.highest_qual || '—')} · ${FS.esc((p.countries || []).join(', ') || '—')} · ${FS.esc(p.intake || 'intake not set')}`,
+      `<div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn alt" href="${wa}" target="_blank" rel="noopener">WhatsApp</a><a class="btn alt" href="tel:${d.student.phone}">Call</a>
+       <label class="sr" for="mv">Move stage</label><select id="mv" style="width:auto"><option value="0">Auto stage (${FS.esc(d.stageName)})</option>${d.stages.map((s, i) => `<option value="${i + 1}">${i + 1}. ${FS.esc(s)}</option>`).join('')}</select></div>`) + `
+      <div class="grid">
+        <div class="card"><span class="muted">Stage</span><b>${d.stage}. ${FS.esc(d.stageName)}</b></div>
+        <div class="card"><span class="muted">Profile strength</span><b>${d.score.score}%</b></div>
+        <div class="card"><span class="muted">Budget / year</span><b>${FS.inr(p.budget_inr)}</b></div>
+        <div class="card"><span class="muted">English</span><b>${FS.esc(p.english_test || '—')} ${FS.esc(p.english_score || '')}</b></div>
+      </div>
+      <div class="grid-2" style="align-items:start">
+        <div class="card"><b>AI flags (${d.flags.length})</b>${d.flags.map(FS.flag).join('') || '<p class="muted">No problems found.</p>'}</div>
+        <div class="stack">
+          <div class="card"><b>Shortlist</b>${d.shortlist.map((c) => `<p class="small">• ${FS.esc(c.course)} · ${FS.esc(c.university)} (${FS.esc(c.country)})</p>`).join('') || '<p class="muted small">Empty</p>'}</div>
+          <div class="card"><b>Applications</b>${d.apps.map((a) => `<div class="row small"><span>${FS.esc(a.title)}</span><span class="pill">${FS.esc(a.status)}</span></div>`).join('') || '<p class="muted small">None yet</p>'}</div>
+        </div>
+      </div>
+      <div class="card"><b>Documents</b><div class="tbl" style="border:0"><table><tr><th>Type</th><th>Details</th><th>Status</th><th>Review</th></tr>
+        ${d.docs.map((x) => `<tr><td><b>${FS.esc(x.doc_type)}</b>${x.file_name ? `<br><a class="small" href="/api/docs/${x.id}/file" target="_blank" rel="noopener">View file</a>` : ''}</td><td class="small">${Object.entries(x.fields || {}).filter(([, v]) => v).map(([k, v]) => `${FS.esc(k)}: <b>${FS.esc(v)}</b>`).join('<br>')}</td><td><span class="pill ${x.status === 'verified' ? 'ok' : x.status === 'rejected' ? 'bad' : ''}">${FS.esc(x.status)}</span></td>
+        <td style="white-space:nowrap"><button class="btn sm" data-doc="${x.id}" data-st="verified">Approve</button> <button class="btn alt sm" data-doc="${x.id}" data-st="rejected">Reject</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No documents</td></tr>'}</table></div></div>
+      <div class="card"><b>SOPs</b>${d.sops.map((s) => `<details><summary>${FS.esc(s.kind)} · ${FS.esc(s.target || 'untitled')} <span class="pill">${FS.esc(s.status)}</span></summary><p class="small" style="white-space:pre-wrap;margin-top:8px">${FS.esc(s.body)}</p>
+        <div style="display:flex;gap:8px;margin-top:8px"><button class="btn sm" data-sop="${s.id}" data-st="approved">Approve</button><button class="btn alt sm" data-sop="${s.id}" data-st="draft">Send back</button></div></details>`).join('') || '<p class="muted small">None yet</p>'}</div>
+      <div class="card"><b>Notes &amp; call log</b>
+        <form id="nf" class="row" style="flex-wrap:nowrap"><label class="sr" for="nb">Note</label><input id="nb" placeholder="Add a note (call summary, next step…)"><button class="btn">Add</button></form>
+        ${d.notes.map((n) => `<p class="small">• ${FS.esc(n.body)} <span class="muted">${FS.esc(n.author || '')} · ${FS.date(n.created_at)}</span></p>`).join('') || '<p class="muted small">No notes yet</p>'}</div>`;
+    $('#mv').onchange = async (e) => { await FS.api(`/api/c/students/${id}/stage`, { method: 'PUT', body: { stage: e.target.value } }); FS.toast('Stage updated'); views.student(); };
+    V.querySelectorAll('[data-doc]').forEach((b) => b.onclick = async () => { const note = b.dataset.st === 'rejected' ? prompt('Reason for rejecting (student will see this)') : ''; if (note === null) return; await FS.api('/api/c/docs/' + b.dataset.doc, { method: 'PUT', body: { status: b.dataset.st, note } }); views.student(); });
+    V.querySelectorAll('[data-sop]').forEach((b) => b.onclick = async () => { await FS.api('/api/c/sops/' + b.dataset.sop, { method: 'PUT', body: { status: b.dataset.st } }); FS.toast('Updated'); views.student(); });
+    $('#nf').onsubmit = async (e) => { e.preventDefault(); const v = $('#nb').value.trim(); if (!v) return; await FS.api(`/api/c/students/${id}/notes`, { method: 'POST', body: { body: v } }); views.student(); };
+  },
+
+  async review() {
+    const d = await FS.api('/api/c/review');
+    V.innerHTML = head('Review queue', 'New documents and SOPs from your students. AI has already checked them.') + `
+      <div class="card"><b>Documents to review (${d.docs.length})</b><div class="tbl" style="border:0"><table><tr><th>Student</th><th>Document</th><th>Details</th><th></th></tr>
+      ${d.docs.map((x) => `<tr><td><a href="#student?id=${x.student_id}">${FS.esc(x.student)}</a></td><td>${FS.esc(x.doc_type)}${x.file_name ? `<br><a class="small" href="/api/docs/${x.id}/file" target="_blank" rel="noopener">View</a>` : ''}</td><td class="small">${Object.entries(x.fields || {}).filter(([, v]) => v).map(([k, v]) => `${FS.esc(k)}: ${FS.esc(v)}`).join('<br>')}</td>
+      <td style="white-space:nowrap"><button class="btn sm" data-doc="${x.id}" data-st="verified">Approve</button> <button class="btn alt sm" data-doc="${x.id}" data-st="rejected">Reject</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">All caught up</td></tr>'}</table></div></div>
+      <div class="card"><b>SOPs sent for review (${d.sops.length})</b>${d.sops.map((s) => `<details><summary><a href="#student?id=${s.student_id}">${FS.esc(s.student)}</a> · ${FS.esc(s.kind)} · ${FS.esc(s.target || '')}</summary><p class="small" style="white-space:pre-wrap;margin-top:8px">${FS.esc(s.body)}</p>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn sm" data-sop="${s.id}" data-st="approved">Approve</button><button class="btn alt sm" data-sop="${s.id}" data-st="draft">Send back</button></div></details>`).join('') || '<p class="muted">Nothing waiting.</p>'}</div>`;
+    V.querySelectorAll('[data-doc]').forEach((b) => b.onclick = async () => { const note = b.dataset.st === 'rejected' ? prompt('Reason for rejecting') : ''; if (note === null) return; await FS.api('/api/c/docs/' + b.dataset.doc, { method: 'PUT', body: { status: b.dataset.st, note } }); views.review(); });
+    V.querySelectorAll('[data-sop]').forEach((b) => b.onclick = async () => { await FS.api('/api/c/sops/' + b.dataset.sop, { method: 'PUT', body: { status: b.dataset.st } }); views.review(); });
+  },
+
+  async leads() {
+    const list = await FS.api('/api/c/leads');
+    V.innerHTML = head('Leads', 'From your website form, students asking for help in the app, and leads you add.') + `
+      <form id="lf" class="card"><b>Add lead</b><div class="grid"><label class="f">Name<input name="name" required></label><label class="f">Mobile<input name="phone" required inputmode="numeric"></label><label class="f">Interest<input name="interest" placeholder="e.g. MS Germany Sept"></label>
+      <label class="f">Temperature<select name="score"><option value="hot">Hot</option><option value="warm" selected>Warm</option><option value="cold">Cold</option></select></label></div><button class="btn sm" style="align-self:flex-start">Add</button></form>
+      <div class="tbl"><table><tr><th>Lead</th><th>Interest</th><th>Source</th><th>Temp</th><th>Status</th><th></th></tr>
+      ${list.map((l) => `<tr><td><b>${FS.esc(l.name)}</b><br><span class="muted small">${FS.esc(l.phone)} · ${FS.date(l.created_at)}</span></td><td>${FS.esc(l.interest || '—')}</td><td>${FS.esc(l.source)}</td>
+      <td><span class="pill ${l.score === 'hot' ? 'bad' : l.score === 'warm' ? 'warn' : ''}">${FS.esc(l.score)}</span></td>
+      <td><label class="sr" for="ls${l.id}">Status</label><select id="ls${l.id}" data-lead="${l.id}" style="min-height:36px">${['new', 'contacted', 'counselled', 'converted', 'lost'].map((s) => `<option ${s === l.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
+      <td><a class="btn alt sm" target="_blank" rel="noopener" href="https://wa.me/91${FS.esc(l.phone)}?text=${encodeURIComponent('Hi ' + l.name + ', this is ' + ME.workspace.name + ' about your study abroad plans.')}">WhatsApp</a></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No leads yet</td></tr>'}</table></div>`;
+    $('#lf').onsubmit = async (e) => { e.preventDefault(); await FS.api('/api/c/leads', { method: 'POST', body: FS.form(e.target) }); views.leads(); };
+    V.querySelectorAll('[data-lead]').forEach((s) => s.onchange = () => FS.api('/api/c/leads/' + s.dataset.lead, { method: 'PUT', body: { status: s.value } }).then(() => FS.toast('Updated')));
+  },
+
+  async settings() {
+    const team = await FS.api('/api/c/team');
+    V.innerHTML = head('Team & settings') + `
+      <div class="grid-2" style="align-items:start">
+        <form id="wf" class="card"><b>Branding</b>
+          <label class="f">Consultancy name<input name="name" value="${FS.esc(ME.workspace.name)}"></label>
+          <label class="f">Brand colour<input name="brand_color" type="color" value="${FS.esc(ME.workspace.brand_color || '#1D4ED8')}" style="max-width:120px"></label>
+          <p class="small">Student join code: <b>${FS.esc(ME.workspace.code)}</b></p>
+          <p class="small muted">Join link: ${FS.esc(joinLink())}</p>
+          <button class="btn sm" style="align-self:flex-start">Save</button></form>
+        <div class="card"><b>Team</b>${team.map((t) => `<div class="row small"><span>${FS.esc(t.name)} · ${FS.esc(t.phone)}</span><span class="pill">${FS.esc(t.role)}</span></div>`).join('')}
+          ${ME.user.role === 'consultant' ? `<form id="tf" class="stack"><div class="grid"><label class="f">Counsellor name<input name="name" required></label><label class="f">Mobile<input name="phone" required inputmode="numeric"></label></div><button class="btn sm" style="align-self:flex-start">Add counsellor</button></form>` : ''}</div>
+      </div>`;
+    $('#wf').onsubmit = async (e) => { e.preventDefault(); await FS.api('/api/c/workspace', { method: 'PUT', body: FS.form(e.target) }); FS.toast('Saved'); boot(); };
+    if ($('#tf')) $('#tf').onsubmit = async (e) => { e.preventDefault(); const r = await FS.api('/api/c/team', { method: 'POST', body: FS.form(e.target) }); alert('Counsellor added. Temporary password: ' + r.temp_password + '\nShare it with them privately.'); views.settings(); };
+  },
+};
+
+async function route() {
+  const name = (location.hash.slice(1).split('?')[0]) || 'dashboard';
+  document.querySelectorAll('.side a.nav').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + (name === 'student' ? 'students' : name)));
+  V.innerHTML = '<div class="empty">Loading…</div>';
+  try { await (views[name] || views.dashboard)(); } catch (e) { if (e.message !== 'auth') V.innerHTML = `<div class="card empty">Could not load. ${FS.esc(e.message)}</div>`; }
+  V.focus({ preventScroll: true }); window.scrollTo(0, 0);
+}
+async function boot() {
+  const me = await FS.api('/api/auth/me'); Object.assign(ME, me);
+  if (!['consultant', 'counsellor', 'admin'].includes(me.user.role)) { location.href = '/app'; return; }
+  if (!me.workspace) { V.innerHTML = '<div class="card empty">Your account is not linked to a consultancy yet.</div>'; return; }
+  $('#wsName').textContent = me.workspace.name; $('#who').textContent = me.user.name;
+  $('#wsLogo').textContent = me.workspace.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+  $('#wsLogo').style.background = me.workspace.brand_color || ''; $('#wsLogo').style.color = '#fff';
+}
+boot().then(() => { window.addEventListener('hashchange', route); route(); });
+</script>
+</body>
+</html>
