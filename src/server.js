@@ -779,6 +779,7 @@ app.post('/api/me/depart/item', auth(), wrap(async (req, res) => {
 // ---------- SEO pages ----------
 const SEO = require('./seo');
 SEO.register(app, wrap);
+require('./legal').register(app);
 
 // ---------- pages ----------
 const pub = path.join(__dirname, '..', 'public');

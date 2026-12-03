@@ -313,7 +313,7 @@ const views = {
         <p class="muted small">Used so far: ${b.usage.ai_draft || 0} drafts · ${b.usage.doc_read || 0} reads · ${b.usage.interview || 0} interviews</p></div>
       <div class="grid">${b.products.map((p) => `<div class="card"><b>${FS.esc(p.name)}</b><span class="h" style="font-size:26px">₹${(p.amount / 100).toLocaleString('en-IN')}</span><p class="small muted">${FS.esc(DESC[p.id] || '')}</p>
         ${has(p.id) || (p.id === 'sop' && has('sop')) ? '<span class="pill ok" style="align-self:flex-start">Active</span>' : `<button class="btn" data-buy="${p.id}" ${b.enabled ? '' : 'disabled'}>Buy</button>`}</div>`).join('')}</div>
-      ${b.enabled ? '<p class="muted small">Secure payment by Razorpay: UPI, cards, net banking.</p>' : '<div class="flag medium"><b>Online payment opens soon</b><span class="why">Message us on WhatsApp to buy a pack today.</span></div>'}`;
+      ${b.enabled ? '<p class="muted small">Secure payment by Razorpay: UPI, cards, net banking. See our <a href="/refund-policy" target="_blank">refund policy</a> and <a href="/delivery-policy" target="_blank">delivery policy</a>.</p>' : '<div class="flag medium"><b>Online payment opens soon</b><span class="why">Message us on WhatsApp to buy a pack today.</span></div>'}`;
     V.querySelectorAll('[data-buy]').forEach((x) => x.onclick = async () => { if (await FS.pay(x.dataset.buy)) views.plans(); });
   },
 

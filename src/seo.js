@@ -60,6 +60,7 @@ ${body}
 <footer style="background:var(--ink);color:#CBD5E1;padding:28px 0;font-size:14px"><div class="wrap stack" style="gap:10px">
 <div class="links">${Object.entries(COUNTRY).map(([s, c]) => `<a style="color:#CBD5E1" href="/study-in-${s}">Study in ${esc(c.short)}</a>`).join('')}</div>
 <div class="links">${Object.entries(COUNTRY).map(([s, c]) => `<a style="color:#CBD5E1" href="/visa-funds/${s}">${esc(c.short)} visa funds</a>`).join('')}<a style="color:#CBD5E1" href="/guides">All guides</a></div>
+<div class="links"><a style="color:#CBD5E1" href="/terms">Terms</a><a style="color:#CBD5E1" href="/privacy">Privacy</a><a style="color:#CBD5E1" href="/refund-policy">Refunds &amp; cancellation</a><a style="color:#CBD5E1" href="/delivery-policy">Delivery</a><a style="color:#CBD5E1" href="/contact">Contact</a></div>
 <span>© ${new Date().getFullYear()} FlyStudies · Fees and rules change; always confirm on the university and official government websites. We never promise admission or visa.</span></div></footer>
 </body></html>`;
 }
@@ -259,7 +260,7 @@ function guidesIndex() {
 // ---------- sitemap ----------
 async function sitemap() {
   const d = await data(); const today = new Date().toISOString().slice(0, 10);
-  const urls = ['/', '/courses', '/guides', ...Object.keys(GUIDES).map((s) => '/guides/' + s)];
+  const urls = ['/', '/courses', '/guides', '/terms', '/privacy', '/refund-policy', '/delivery-policy', '/contact', ...Object.keys(GUIDES).map((s) => '/guides/' + s)];
   Object.keys(COUNTRY).forEach((s) => { if (d.courses.some((c) => c.cslug === s) || d.rules[COUNTRY[s].name]) urls.push('/study-in-' + s); if (d.rules[COUNTRY[s].name]) urls.push('/visa-funds/' + s); });
   const combos = new Set(); d.courses.forEach((c) => { if (c.fslug && c.cslug) combos.add(`/masters/${c.fslug}-in-${c.cslug}`); });
   urls.push(...combos, ...new Set(d.courses.map((c) => '/university/' + c.uslug)), ...[...d.bySlug.keys()].map((k) => '/course/' + k));
@@ -283,4 +284,4 @@ function register(app, wrap) {
   app.get('/guides/:slug', wrap(async (req, res) => send(res, await guidePage(req.params.slug))));
 }
 
-module.exports = { register, clearSeoCache, sitemap, _internal: { courseSlug, COUNTRY, FIELDS } };
+module.exports = { register, clearSeoCache, sitemap, page, _internal: { courseSlug, COUNTRY, FIELDS } };
