@@ -146,6 +146,53 @@ CREATE TABLE IF NOT EXISTS notifications (
   read BOOLEAN DEFAULT false,
   created_at TIMESTAMPTZ DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS payments (
+  id SERIAL PRIMARY KEY,
+  user_id INT REFERENCES users(id) ON DELETE SET NULL,
+  workspace_id INT REFERENCES workspaces(id) ON DELETE SET NULL,
+  product TEXT NOT NULL,
+  amount_paise INT NOT NULL,
+  order_id TEXT UNIQUE,
+  payment_id TEXT,
+  status TEXT NOT NULL DEFAULT 'created',   -- created | paid | failed
+  created_at TIMESTAMPTZ DEFAULT now(),
+  paid_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS entitlements (
+  user_id INT REFERENCES users(id) ON DELETE CASCADE,
+  product TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  PRIMARY KEY (user_id, product)
+);
+CREATE TABLE IF NOT EXISTS otps (
+  phone TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  attempts INT NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS interviews (
+  id SERIAL PRIMARY KEY,
+  user_id INT REFERENCES users(id) ON DELETE CASCADE,
+  country TEXT,
+  answers JSONB NOT NULL DEFAULT '[]',
+  score INT,
+  feedback JSONB,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS usage (
+  user_id INT REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  n INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, kind)
+);
+CREATE TABLE IF NOT EXISTS alerts_log (
+  key TEXT PRIMARY KEY,
+  sent_at TIMESTAMPTZ DEFAULT now()
+);
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS offer JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS plan_until TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS wa_alerts BOOLEAN NOT NULL DEFAULT true;
 CREATE INDEX IF NOT EXISTS idx_courses_country ON courses(country);
 CREATE INDEX IF NOT EXISTS idx_docs_user ON documents(user_id);
 CREATE INDEX IF NOT EXISTS idx_users_ws ON users(workspace_id);

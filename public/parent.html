@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlyStudies — Parent view</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fs.css">
+</head>
+<body>
+<header style="background:#fff;border-bottom:1px solid var(--line)"><div class="wrap row" style="min-height:64px">
+  <a href="/" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink)"><span class="logo">FS</span><b class="h" style="font-size:20px">FlyStudies</b><span class="pill info">Parent view</span></a>
+  <button class="btn alt sm" onclick="FS.logout()">Sign out</button>
+</div></header>
+<main class="wrap stack" id="view" style="padding-top:24px;padding-bottom:40px;gap:18px"><div class="empty">Loading…</div></main>
+<script src="/js/fs.js"></script>
+<script>
+const V = document.getElementById('view');
+(async () => {
+  const me = await FS.api('/api/auth/me');
+  if (me.user.role !== 'parent') { location.href = '/app'; return; }
+  const d = await FS.api('/api/parent/overview');
+  if (!d.children.length) {
+    V.innerHTML = `<h1 style="font-size:26px">Hello ${FS.esc(me.user.name)}</h1><div class="card"><b>No student linked yet</b><p>Ask your child to open FlyStudies → Profile and enter <b>${FS.esc(me.user.phone)}</b> as "Parent mobile", then save. Refresh this page after that.</p></div>`;
+    return;
+  }
+  V.innerHTML = `<h1 style="font-size:26px">Hello ${FS.esc(me.user.name)}</h1><p class="muted">Read-only view. Updates also come to your WhatsApp when alerts are on.</p>` + d.children.map((k) => `
+    <div class="card" style="gap:14px"><div class="row"><h2 style="font-size:22px">${FS.esc(k.name)}</h2><span class="pill info">Step ${k.stage} of 10 · ${FS.esc(k.stageName)}</span></div>
+      <div class="bar"><i style="width:${k.stage * 10}%"></i></div>
+      <p class="small">${FS.esc(k.countries.join(', ') || 'Countries not chosen yet')}${k.intake ? ' · Intake ' + FS.esc(k.intake) : ''} · Profile ${k.score}% complete</p>
+      <div class="grid-2" style="align-items:start">
+        <div class="stack"><b>Needs attention</b>${k.urgent.map((u) => `<div class="flag high"><b>${FS.esc(u.title)}</b><span class="fix">${FS.esc(u.fix || '')}</span></div>`).join('') || '<p class="muted small">Nothing urgent right now.</p>'}
+          ${k.missingDocs.length ? `<div class="flag medium"><b>Documents still needed</b><span class="why">${FS.esc(k.missingDocs.join(', '))}</span><span class="fix">Parents usually help with: bank statements, income proof (ITR), sponsor letter.</span></div>` : ''}</div>
+        <div class="stack"><b>Applications</b>${k.apps.map((a) => `<div class="row small" style="border-top:1px solid #F1F5F9;padding-top:6px"><span>${FS.esc(a.title)}${a.deadline ? ' · deadline ' + FS.date(a.deadline) : ''}${a.offer && a.offer.accept_by ? ' · accept offer by ' + FS.date(a.offer.accept_by) : ''}</span><span class="pill">${FS.esc(a.status)}</span></div>`).join('') || '<p class="muted small">No applications yet.</p>'}
+          <b style="margin-top:8px">Recent updates</b>${k.updates.map((n) => `<p class="small">• ${FS.esc(n.message)} <span class="muted">${FS.date(n.created_at)}</span></p>`).join('') || '<p class="muted small">No updates yet.</p>'}</div>
+      </div></div>`).join('');
+})().catch((e) => { if (e.message !== 'auth') V.innerHTML = `<div class="card empty">${FS.esc(e.message)}</div>`; });
+</script>
+</body>
+</html>

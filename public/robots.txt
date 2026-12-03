@@ -3,5 +3,6 @@ Allow: /
 Disallow: /app
 Disallow: /consultant
 Disallow: /admin
+Disallow: /parent
 Disallow: /api/
 Sitemap: https://www.flystudies.com/sitemap.xml

@@ -18,6 +18,12 @@ AI one-stop study-abroad platform for Indian students and education consultants.
 | `WHATSAPP_NUMBER` | optional | Shows the WhatsApp button on the website |
 | `ANTHROPIC_API_KEY` | optional | Turns on AI SOP drafting and AI assistant answers (works without it using templates) |
 | `AI_MODEL` | optional | Defaults to `claude-haiku-5-5` |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | for payments | Razorpay API keys (Dashboard → Settings → API Keys) |
+| `RAZORPAY_WEBHOOK_SECRET` | for payments | Webhook secret; webhook URL `https://www.flystudies.com/api/billing/webhook`, events `payment.captured`, `order.paid` |
+| `WA_PHONE_NUMBER_ID`, `WA_ACCESS_TOKEN` | for WhatsApp | Meta WhatsApp Cloud API (permanent system-user token) |
+| `WA_OTP_TEMPLATE` | optional | Approved AUTHENTICATION template name (default `flystudies_otp`) |
+| `WA_ALERT_TEMPLATE` | optional | Approved UTILITY template with one body variable (default `flystudies_alert`) |
+| `WA_TEMPLATE_LANG` | optional | Template language code (default `en`) |
 
 ## Run locally
 ```
@@ -30,5 +36,12 @@ npm test   # end-to-end checks (drops and recreates the schema of the DB in DATA
 1. Admin → Country rules: check every value against the official source and tick "verified".
 2. Admin → Courses: import the real course list (CSV), then delete the demo courses.
 
-## Next phases
-Payments (Razorpay), OTP login, OCR of uploads, WhatsApp alerts via Senda, offer comparison, parent view, mock visa interview, white-label domains.
+## Modules (v2)
+- Payments: student packs (SOP, SOP+expert, visa, full journey, assisted) and consultant monthly plans via Razorpay Checkout; verified by signature and webhook.
+- Free limits: 2 AI drafts, 3 AI document reads, 1 mock interview (students of a consultant are covered by the consultant).
+- WhatsApp: OTP sign-in; alerts for deadlines (7/3/1/0 days), offer acceptance, document/SOP reviews, stage changes, payments; new-lead alerts to consultants.
+- AI document reading (needs ANTHROPIC_API_KEY), parent view (/parent), offer comparison, mock visa interview with voice input.
+- Starter course list of real universities (src/starter-courses.js), loaded once.
+
+## Next ideas
+Own-domain white-label for consultants, university application auto-fill, accommodation partners, Senda campaigns.

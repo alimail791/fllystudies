@@ -57,8 +57,18 @@ async function seed({ q, one }) {
              WHERE country=$1 AND verified_at IS NULL AND (living_per_month IN (1171) OR fixed_funds IN (22895) OR (country='Germany' AND notes LIKE 'Blocked account amount is set yearly%'))`,
       [r.country, r.living_per_month, r.fixed_funds, r.notes]);
   }
+  // Starter real course list: replaces demo courses once, only if no real courses exist yet.
+  const real = await one('SELECT count(*)::int AS n FROM courses WHERE NOT is_sample');
+  const loaded = await one("SELECT value FROM settings WHERE key='starter_courses_v1'");
+  if (real.n === 0 && !loaded) {
+    const { STARTER } = require('./starter-courses');
+    const cols = Object.keys(STARTER[0]);
+    for (const c of STARTER) await q(`INSERT INTO courses (${cols.join(',')}) VALUES (${cols.map((_, i) => '$' + (i + 1)).join(',')})`, cols.map((k) => c[k]));
+    await q('DELETE FROM courses WHERE is_sample');
+    await q("INSERT INTO settings (key, value) VALUES ('starter_courses_v1', now()::text) ON CONFLICT DO NOTHING");
+  }
   const c = await one('SELECT count(*)::int AS n FROM courses');
-  if (c.n === 0) {
+  if (c.n === 0 && process.env.SEED_SAMPLE_COURSES === 'true') {
     for (const s of SAMPLE_COURSES) {
       await q(`INSERT INTO courses (university, course, country, level, field, tuition_inr, living_inr, duration_months, min_percent, ielts, intakes, deadline, post_study_work, scholarship, is_sample)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true)`, s);

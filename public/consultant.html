@@ -135,9 +135,17 @@ const views = {
           <p class="small">Student join code: <b>${FS.esc(ME.workspace.code)}</b></p>
           <p class="small muted">Join link: ${FS.esc(joinLink())}</p>
           <button class="btn sm" style="align-self:flex-start">Save</button></form>
+        <div class="card" id="billing"><b>Plan &amp; billing</b><p class="muted small">Loading…</p></div>
         <div class="card"><b>Team</b>${team.map((t) => `<div class="row small"><span>${FS.esc(t.name)} · ${FS.esc(t.phone)}</span><span class="pill">${FS.esc(t.role)}</span></div>`).join('')}
           ${ME.user.role === 'consultant' ? `<form id="tf" class="stack"><div class="grid"><label class="f">Counsellor name<input name="name" required></label><label class="f">Mobile<input name="phone" required inputmode="numeric"></label></div><button class="btn sm" style="align-self:flex-start">Add counsellor</button></form>` : ''}</div>
       </div>`;
+    FS.api('/api/billing/status').then((b) => {
+      const ws = b.workspace || {}; const until = ws.plan_until ? FS.date(ws.plan_until) : null;
+      $('#billing').innerHTML = `<b>Plan &amp; billing</b><p>Current plan: <b>${FS.esc(ws.plan || 'trial')}</b>${until ? ' · paid till ' + until : ''} · up to ${b.limits[ws.plan || 'trial']} active students</p>
+        ${ME.user.role === 'consultant' ? b.products.map((p) => `<div class="row small" style="border-top:1px solid #F1F5F9;padding-top:8px"><span>${FS.esc(p.name)} · <b>₹${(p.amount / 100).toLocaleString('en-IN')}</b></span><button class="btn sm" data-buy="${p.id}" ${b.enabled ? '' : 'disabled'}>Pay</button></div>`).join('') : ''}
+        ${b.enabled ? '' : '<p class="muted small">Online payment opens soon. Contact FlyStudies on WhatsApp to upgrade.</p>'}`;
+      $('#billing').querySelectorAll('[data-buy]').forEach((x) => x.onclick = async () => { if (await FS.pay(x.dataset.buy)) views.settings(); });
+    });
     $('#wf').onsubmit = async (e) => { e.preventDefault(); await FS.api('/api/c/workspace', { method: 'PUT', body: FS.form(e.target) }); FS.toast('Saved'); boot(); };
     if ($('#tf')) $('#tf').onsubmit = async (e) => { e.preventDefault(); const r = await FS.api('/api/c/team', { method: 'POST', body: FS.form(e.target) }); alert('Counsellor added. Temporary password: ' + r.temp_password + '\nShare it with them privately.'); views.settings(); };
   },

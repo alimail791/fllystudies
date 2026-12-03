@@ -19,6 +19,14 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 *
 app.set('trust proxy', 1);
 app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
 app.use(compression());
+app.post('/api/billing/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res, next) => Promise.resolve((async () => {
+  const BILLW = require('./billing');
+  if (!BILLW.verifyWebhook(req.body, req.get('x-razorpay-signature') || '')) return res.status(400).json({ error: 'bad signature' });
+  const ev = JSON.parse(req.body.toString('utf8'));
+  const pay = ev.payload && ev.payload.payment && ev.payload.payment.entity;
+  if (['payment.captured', 'order.paid'].includes(ev.event) && pay) await grantFromWebhook(pay.order_id, pay.id);
+  res.json({ ok: true });
+})()).catch(next));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
@@ -58,6 +66,7 @@ async function studentContext(uid) {
   const computed = C.computeStage({ profile, shortlistCount: shortlist.length, docs, sops, apps });
   const stage = prof && prof.stage > 0 ? prof.stage : computed;
   const flags = [...C.profileFlags(profile), ...C.documentChecks(docs, profile, rule)];
+  if (profile.parent_phone && String(profile.parent_phone).replace(/\D/g, '').length < 10) flags.push({ level: 'low', area: 'Profile', title: 'Parent mobile looks incomplete', why: 'Parents get updates only with a valid 10-digit number.', fix: 'Fix it in your profile.' });
   const now = new Date();
   apps.forEach((a) => {
     if (a.deadline && !/submitted|offer|review|accepted|reject/i.test(a.status)) {
@@ -84,12 +93,12 @@ app.post('/api/auth/register', wrap(async (req, res) => {
   const phone = cleanPhone(req.body.phone);
   if (!name || phone.length !== 10 || !password || password.length < 6) return bad(res, 'Enter name, 10-digit mobile and a password of 6+ characters');
   if (await one('SELECT 1 FROM users WHERE phone=$1', [phone])) return bad(res, 'This mobile is already registered. Please sign in.');
-  let wsId = null; let finalRole = role === 'consultant' ? 'consultant' : 'student';
+  let wsId = null; let finalRole = role === 'consultant' ? 'consultant' : role === 'parent' ? 'parent' : 'student';
   if (finalRole === 'consultant') {
     const code = (String(workspace_name || name).replace(/[^A-Za-z]/g, '').slice(0, 6).toUpperCase() || 'FLY') + '-' + crypto.randomInt(1000, 9999);
     const ws = await one('INSERT INTO workspaces (name, code) VALUES ($1,$2) RETURNING id', [workspace_name || `${name}'s consultancy`, code]);
     wsId = ws.id;
-  } else if (workspace_code) {
+  } else if (workspace_code && finalRole === 'student') {
     const ws = await one('SELECT id FROM workspaces WHERE upper(code)=upper($1)', [workspace_code.trim()]);
     if (!ws) return bad(res, 'Consultant code not found. Check it or leave it empty.');
     wsId = ws.id;
@@ -98,6 +107,7 @@ app.post('/api/auth/register', wrap(async (req, res) => {
   const hash = await bcrypt.hash(password, 10);
   const u = await one('INSERT INTO users (name, phone, email, password_hash, role, workspace_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, name, role', [name.trim(), phone, email || null, hash, finalRole, wsId]);
   await q('INSERT INTO profiles (user_id, data, stage) VALUES ($1,$2,0)', [u.id, JSON.stringify({ name: name.trim() })]);
+  if (wsId && u.role === 'student') alertStaff(wsId, `New student joined with your code: ${u.name} (${phone}).`).catch(() => {});
   setSession(res, u); res.json({ ok: true, role: u.role });
 }));
 
@@ -116,7 +126,7 @@ app.get('/api/auth/me', auth(), wrap(async (req, res) => {
 }));
 
 // ---------- public ----------
-app.get('/api/public/config', (req, res) => res.json({ whatsapp: process.env.WHATSAPP_NUMBER || '', ai: !!process.env.ANTHROPIC_API_KEY }));
+app.get('/api/public/config', (req, res) => res.json({ whatsapp: process.env.WHATSAPP_NUMBER || '', ai: !!process.env.ANTHROPIC_API_KEY, otp: !!(process.env.WA_PHONE_NUMBER_ID && process.env.WA_ACCESS_TOKEN), payments: !!(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) }));
 app.get('/api/public/countries', wrap(async (req, res) => res.json(await all('SELECT country, visa_name, currency FROM country_rules ORDER BY country'))));
 app.post('/api/public/leads', wrap(async (req, res) => {
   if (limit('lead:' + req.ip, 5, 3600e3)) return bad(res, 'Too many requests', 429);
@@ -127,6 +137,7 @@ app.post('/api/public/leads', wrap(async (req, res) => {
   if (workspace_code) { const ws = await one('SELECT id FROM workspaces WHERE upper(code)=upper($1)', [workspace_code]); wsId = ws && ws.id; }
   const score = /this month|urgent|next intake|ready/i.test(interest || '') ? 'hot' : 'warm';
   await q('INSERT INTO leads (workspace_id, name, phone, email, interest, source, score) VALUES ($1,$2,$3,$4,$5,$6,$7)', [wsId, name, phone, email || null, interest || null, source || 'website', score]);
+  alertStaff(wsId, `New FlyStudies lead: ${name} (${phone}) — ${interest || 'enquiry'}`).catch(() => {});
   res.json({ ok: true });
 }));
 app.post('/api/public/quick-match', wrap(async (req, res) => {
@@ -216,15 +227,20 @@ app.get('/api/docs/:id/file', auth(), wrap(async (req, res) => {
 app.get('/api/me/sops', auth(), wrap(async (req, res) => res.json(await all('SELECT * FROM sops WHERE user_id=$1 ORDER BY updated_at DESC', [req.user.id]))));
 app.post('/api/me/sops', auth(), wrap(async (req, res) => {
   const { id, kind = 'SOP', target = '', answers = {}, body = '', status } = req.body || {};
+  if (status === 'review' && !req.user.workspace_id && !(await hasAny(req.user.id, ['sop_expert', 'assisted']))) return res.status(402).json({ error: 'Expert review is part of the SOP + expert review pack.', upgrade: true });
+  if (status && !['draft', 'review'].includes(status)) return bad(res, 'Invalid status');
   let row;
   if (id) row = await one('UPDATE sops SET kind=$1, target=$2, answers=$3, body=$4, status=COALESCE($5,status), updated_at=now() WHERE id=$6 AND user_id=$7 RETURNING *', [kind, target, JSON.stringify(answers), body, status || null, id, req.user.id]);
-  else row = await one('INSERT INTO sops (user_id, kind, target, answers, body) VALUES ($1,$2,$3,$4,$5) RETURNING *', [req.user.id, kind, target, JSON.stringify(answers), body]);
+  else row = await one('INSERT INTO sops (user_id, kind, target, answers, body, status) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *', [req.user.id, kind, target, JSON.stringify(answers), body, status || 'draft']);
   res.json(row);
 }));
 app.post('/api/me/sops/draft', auth(), wrap(async (req, res) => {
   const p = (await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]) || {}).data || {};
   if (limit('draft:' + req.user.id, 20, 86400e3)) return bad(res, 'Daily draft limit reached', 429);
-  res.json(await AI.draftSop(req.body.answers || {}, req.body.target || '', p));
+  if (!(await gate(req, res, 'ai_draft', BILL.FREE.ai_drafts, ['sop', 'journey'], 'AI drafts'))) return;
+  const out = await AI.draftSop(req.body.answers || {}, req.body.target || '', p);
+  await bump(req.user.id, 'ai_draft');
+  res.json(out);
 }));
 app.post('/api/me/sops/check', auth(), wrap(async (req, res) => {
   const others = (await all('SELECT body FROM sops WHERE user_id<>$1 AND length(body)>300 ORDER BY updated_at DESC LIMIT 300', [req.user.id])).map((r) => r.body);
@@ -281,6 +297,7 @@ app.post('/api/me/assistant', auth(), wrap(async (req, res) => {
 }));
 app.post('/api/me/help', auth(), wrap(async (req, res) => {
   await q('INSERT INTO leads (workspace_id, name, phone, interest, source, score) VALUES ($1,$2,$3,$4,$5,$6)', [req.user.workspace_id, req.user.name, req.user.phone, String(req.body.message || 'Wants to talk to a counsellor').slice(0, 500), 'app-help', 'hot']);
+  alertStaff(req.user.workspace_id, `${req.user.name} (${req.user.phone}) asked for help: ${String(req.body.message || '').slice(0, 200)}`).catch(() => {});
   res.json({ ok: true });
 }));
 
@@ -318,7 +335,7 @@ app.put('/api/c/students/:id/stage', staff, wrap(async (req, res) => {
   const s = await ownStudent(req, res); if (!s) return;
   const stage = Math.max(0, Math.min(10, Number(req.body.stage) || 0));
   await q('UPDATE profiles SET stage=$1 WHERE user_id=$2', [stage, s.id]);
-  if (stage) await q('INSERT INTO notifications (user_id, kind, message) VALUES ($1,$2,$3)', [s.id, 'stage', `Your counsellor moved you to: ${C.STAGES[stage - 1]}`]);
+  if (stage) await WA.notify(s.id, 'stage', `Your counsellor moved you to the next step: ${C.STAGES[stage - 1]}`, { toParent: true });
   res.json({ ok: true });
 }));
 app.post('/api/c/students/:id/notes', staff, wrap(async (req, res) => {
@@ -332,14 +349,15 @@ app.put('/api/c/docs/:id', staff, wrap(async (req, res) => {
   if (!d) return bad(res, 'Not found', 404);
   const status = ['verified', 'rejected', 'uploaded'].includes(req.body.status) ? req.body.status : 'uploaded';
   await q('UPDATE documents SET status=$1, review_note=$2 WHERE id=$3', [status, req.body.note || null, d.id]);
-  await q('INSERT INTO notifications (user_id, kind, message) VALUES ($1,$2,$3)', [d.user_id, 'doc', `${d.doc_type}: ${status}${req.body.note ? ' — ' + req.body.note : ''}`]);
+  await WA.notify(d.user_id, 'doc', `${d.doc_type}: ${status === 'verified' ? 'approved' : status}${req.body.note ? ' — ' + req.body.note : ''}`);
   res.json({ ok: true });
 }));
 app.put('/api/c/sops/:id', staff, wrap(async (req, res) => {
   const s = await one('SELECT s.id, s.user_id FROM sops s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND u.workspace_id=$2', [req.params.id, req.user.workspace_id]);
   if (!s) return bad(res, 'Not found', 404);
   await q('UPDATE sops SET body=COALESCE($1, body), status=COALESCE($2,status), updated_at=now() WHERE id=$3', [req.body.body || null, req.body.status || null, s.id]);
-  if (req.body.status === 'approved') await q('INSERT INTO notifications (user_id, kind, message) VALUES ($1,$2,$3)', [s.user_id, 'sop', 'Your counsellor approved your SOP.']);
+  if (req.body.status === 'approved') await WA.notify(s.user_id, 'sop', 'Your SOP was approved by your counsellor.');
+  if (req.body.status === 'draft') await WA.notify(s.user_id, 'sop', 'Your counsellor sent your SOP back with suggestions. Open SOP studio.');
   res.json({ ok: true });
 }));
 app.get('/api/c/review', staff, wrap(async (req, res) => {
@@ -377,6 +395,14 @@ app.get('/api/admin/stats', admin, wrap(async (req, res) => res.json({
   leads: await all('SELECT l.*, w.name AS workspace FROM leads l LEFT JOIN workspaces w ON w.id=l.workspace_id ORDER BY l.created_at DESC LIMIT 200'),
 })));
 app.put('/api/admin/workspaces/:id', admin, wrap(async (req, res) => { await q('UPDATE workspaces SET plan=$1 WHERE id=$2', [req.body.plan, req.params.id]); res.json({ ok: true }); }));
+app.get('/api/admin/review', admin, wrap(async (req, res) => res.json(await all("SELECT s.id, s.kind, s.target, s.body, s.updated_at, u.name AS student, u.phone FROM sops s JOIN users u ON u.id=s.user_id WHERE u.workspace_id IS NULL AND s.status='review' ORDER BY s.updated_at"))));
+app.put('/api/admin/sops/:id', admin, wrap(async (req, res) => {
+  const st = ['approved', 'draft'].includes(req.body.status) ? req.body.status : null; if (!st) return bad(res, 'Invalid status');
+  const s = await one('UPDATE sops SET status=$1, body=COALESCE($2, body), updated_at=now() WHERE id=$3 RETURNING user_id', [st, req.body.body || null, req.params.id]);
+  if (!s) return bad(res, 'Not found', 404);
+  await WA.notify(s.user_id, 'sop', st === 'approved' ? 'Your SOP was approved by our expert.' : 'Our expert sent your SOP back with suggestions. Open SOP studio.');
+  res.json({ ok: true });
+}));
 app.get('/api/admin/courses', admin, wrap(async (req, res) => res.json(await all('SELECT * FROM courses ORDER BY country, university LIMIT 2000'))));
 const COURSE_COLS = ['university', 'course', 'country', 'level', 'field', 'tuition_inr', 'living_inr', 'duration_months', 'min_percent', 'ielts', 'intakes', 'deadline', 'post_study_work', 'scholarship', 'url'];
 const courseVals = (b) => COURSE_COLS.map((k) => (b[k] === '' || b[k] === undefined ? null : b[k]));
@@ -423,6 +449,187 @@ app.put('/api/admin/rules/:country', admin, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// =====================================================================
+// MODULES: payments, OTP + WhatsApp alerts, document reading, parent view,
+// offer comparison, mock visa interview
+// =====================================================================
+const WA = require('./whatsapp');
+const BILL = require('./billing');
+const IV = require('./interview');
+
+async function hasAny(uid, products) { const r = await one('SELECT 1 FROM entitlements WHERE user_id=$1 AND product = ANY($2) LIMIT 1', [uid, products]); return !!r; }
+async function useCount(uid, kind) { const r = await one('SELECT n FROM usage WHERE user_id=$1 AND kind=$2', [uid, kind]); return r ? r.n : 0; }
+async function bump(uid, kind) { await q('INSERT INTO usage (user_id, kind, n) VALUES ($1,$2,1) ON CONFLICT (user_id, kind) DO UPDATE SET n = usage.n + 1', [uid, kind]); }
+async function gate(req, res, kind, freeN, products, what) {
+  if (await hasAny(req.user.id, products)) return true;
+  if (req.user.workspace_id) return true; // students of a consultant are covered by the consultant's plan
+  if ((await useCount(req.user.id, kind)) < freeN) return true;
+  res.status(402).json({ error: `You have used your free ${what}. Get a pack to continue.`, upgrade: true }); return false;
+}
+async function staffPhones(workspaceId) {
+  if (workspaceId) return (await all("SELECT id FROM users WHERE workspace_id=$1 AND role='consultant'", [workspaceId])).map((r) => r.id);
+  return (await all("SELECT id FROM users WHERE role='admin'")).map((r) => r.id);
+}
+async function alertStaff(workspaceId, msg) { for (const id of await staffPhones(workspaceId)) await WA.notify(id, 'lead', msg); }
+
+// ---------- OTP login (WhatsApp) ----------
+app.post('/api/auth/otp/send', wrap(async (req, res) => {
+  const phone = cleanPhone(req.body.phone);
+  if (phone.length !== 10) return bad(res, 'Enter your 10-digit mobile');
+  if (!WA.enabled()) return bad(res, 'WhatsApp OTP is not set up yet. Please use your password.');
+  if (limit('otp:' + phone, 4, 3600e3) || limit('otpip:' + req.ip, 15, 3600e3)) return bad(res, 'Too many OTP requests. Try again later.', 429);
+  const code = String(crypto.randomInt(100000, 999999));
+  await q("INSERT INTO otps (phone, code_hash, expires_at, attempts) VALUES ($1,$2, now() + interval '10 minutes', 0) ON CONFLICT (phone) DO UPDATE SET code_hash=$2, expires_at=now() + interval '10 minutes', attempts=0", [phone, await bcrypt.hash(code, 8)]);
+  const sent = await WA.sendOtp(phone, code);
+  if (!sent) return bad(res, 'Could not send the WhatsApp code. Please use your password.');
+  res.json({ ok: true, exists: !!(await one('SELECT 1 FROM users WHERE phone=$1', [phone])) });
+}));
+app.post('/api/auth/otp/verify', wrap(async (req, res) => {
+  const phone = cleanPhone(req.body.phone); const code = String(req.body.code || '').trim();
+  const o = await one('SELECT * FROM otps WHERE phone=$1', [phone]);
+  if (!o || new Date(o.expires_at) < new Date()) return bad(res, 'Code expired. Ask for a new one.');
+  if (o.attempts >= 5) return bad(res, 'Too many wrong tries. Ask for a new code.', 429);
+  if (!(await bcrypt.compare(code, o.code_hash))) { await q('UPDATE otps SET attempts=attempts+1 WHERE phone=$1', [phone]); return bad(res, 'Wrong code', 401); }
+  await q('DELETE FROM otps WHERE phone=$1', [phone]);
+  let u = await one('SELECT * FROM users WHERE phone=$1', [phone]);
+  if (!u) {
+    const name = String(req.body.name || '').trim();
+    if (!name) return res.json({ ok: false, need_name: true });
+    u = await one("INSERT INTO users (name, phone, password_hash, role) VALUES ($1,$2,$3,$4) RETURNING *", [name, phone, await bcrypt.hash(crypto.randomBytes(12).toString('hex'), 10), ADMIN_PHONES.includes(phone) ? 'admin' : 'student']);
+    await q('INSERT INTO profiles (user_id, data, stage) VALUES ($1,$2,0)', [u.id, JSON.stringify({ name })]);
+  }
+  setSession(res, u); res.json({ ok: true, role: u.role });
+}));
+app.put('/api/me/settings', auth(), wrap(async (req, res) => {
+  await q('UPDATE users SET wa_alerts=$1 WHERE id=$2', [req.body.wa_alerts !== false, req.user.id]); res.json({ ok: true });
+}));
+app.get('/api/me/settings', auth(), wrap(async (req, res) => res.json(await one('SELECT wa_alerts FROM users WHERE id=$1', [req.user.id]))));
+
+// ---------- payments ----------
+app.get('/api/billing/status', auth(), wrap(async (req, res) => {
+  const role = ['consultant', 'counsellor'].includes(req.user.role) ? 'consultant' : 'student';
+  const products = Object.entries(BILL.PRODUCTS).filter(([, p]) => p.who === role).map(([id, p]) => ({ id, name: p.name, amount: p.amount }));
+  const owned = (await all('SELECT product FROM entitlements WHERE user_id=$1', [req.user.id])).map((r) => r.product);
+  const ws = req.user.workspace_id ? await one('SELECT plan, plan_until FROM workspaces WHERE id=$1', [req.user.workspace_id]) : null;
+  const usage = Object.fromEntries((await all('SELECT kind, n FROM usage WHERE user_id=$1', [req.user.id])).map((r) => [r.kind, r.n]));
+  res.json({ enabled: BILL.enabled(), key_id: BILL.keyId() || null, products, owned, workspace: ws, limits: BILL.PLAN_LIMITS, free: BILL.FREE, usage, covered_by_consultant: role === 'student' && !!req.user.workspace_id });
+}));
+app.post('/api/billing/order', auth(), wrap(async (req, res) => {
+  const p = BILL.PRODUCTS[req.body.product];
+  if (!p) return bad(res, 'Unknown product');
+  if (p.who === 'consultant' && req.user.role !== 'consultant') return bad(res, 'Only the consultancy owner can buy a plan', 403);
+  if (!BILL.enabled()) return bad(res, 'Online payment is not switched on yet. Please contact us on WhatsApp.');
+  const order = await BILL.createOrder(p.amount, `fs_${req.user.id}_${Date.now()}`, { user_id: String(req.user.id), product: req.body.product });
+  await q('INSERT INTO payments (user_id, workspace_id, product, amount_paise, order_id) VALUES ($1,$2,$3,$4,$5)', [req.user.id, req.user.workspace_id, req.body.product, p.amount, order.id]);
+  res.json({ key_id: BILL.keyId(), order_id: order.id, amount: p.amount, name: p.name, user: { name: req.user.name, phone: req.user.phone, email: req.user.email } });
+}));
+async function grant(orderId, paymentId) {
+  const pay = await one("UPDATE payments SET status='paid', payment_id=$2, paid_at=now() WHERE order_id=$1 AND status<>'paid' RETURNING *", [orderId, paymentId]);
+  if (!pay) return false; // already handled
+  const p = BILL.PRODUCTS[pay.product];
+  if (p.grants) for (const g of p.grants) await q('INSERT INTO entitlements (user_id, product) VALUES ($1,$2) ON CONFLICT DO NOTHING', [pay.user_id, g]);
+  if (p.plan && pay.workspace_id) await q("UPDATE workspaces SET plan=$1, plan_until = GREATEST(COALESCE(plan_until, now()), now()) + interval '30 days' WHERE id=$2", [p.plan, pay.workspace_id]);
+  await WA.notify(pay.user_id, 'payment', `Payment received: ${p.name} (₹${(pay.amount_paise / 100).toLocaleString('en-IN')}). Thank you!`);
+  return true;
+}
+app.post('/api/billing/verify', auth(), wrap(async (req, res) => {
+  const { order_id, payment_id, signature } = req.body || {};
+  const pay = await one('SELECT * FROM payments WHERE order_id=$1 AND user_id=$2', [order_id, req.user.id]);
+  if (!pay) return bad(res, 'Order not found', 404);
+  if (!BILL.verifyPayment(order_id, payment_id, signature)) return bad(res, 'Payment could not be verified', 400);
+  await grant(order_id, payment_id); res.json({ ok: true });
+}));
+app.get('/api/admin/payments', auth('admin'), wrap(async (req, res) => res.json(await all('SELECT p.*, u.name, u.phone FROM payments p LEFT JOIN users u ON u.id=p.user_id ORDER BY p.created_at DESC LIMIT 300'))));
+
+// ---------- AI document reading ----------
+app.post('/api/me/docs/read', auth(), upload.single('file'), wrap(async (req, res) => {
+  const f = req.file;
+  if (!f) return bad(res, 'Choose a file first');
+  if (!/^(application\/pdf|image\/(png|jpe?g|webp))$/.test(f.mimetype)) return bad(res, 'Upload a PDF or photo (JPG/PNG)');
+  if (!process.env.ANTHROPIC_API_KEY) return res.json({ fields: {}, ai: false, message: 'Auto-reading is not switched on yet. Type the details.' });
+  if (!(await gate(req, res, 'doc_read', BILL.FREE.doc_reads, ['visa', 'journey'], 'document reads'))) return;
+  if (limit('read:' + req.user.id, 30, 86400e3)) return bad(res, 'Daily limit reached', 429);
+  const r = await AI.readDocument(f.buffer, f.mimetype, req.body.doc_type || 'Other');
+  await bump(req.user.id, 'doc_read');
+  res.json(r);
+}));
+
+// ---------- offers ----------
+app.put('/api/me/apps/:id/offer', auth(), wrap(async (req, res) => {
+  const b = req.body || {}; const n = (v) => (v === '' || v === undefined || v === null ? null : Number(v));
+  const offer = { type: b.type || 'Conditional', conditions: String(b.conditions || '').slice(0, 500), tuition_inr: n(b.tuition_inr), scholarship_inr: n(b.scholarship_inr), deposit_inr: n(b.deposit_inr), accept_by: b.accept_by || null };
+  const r = await q("UPDATE applications SET offer=$1, status=CASE WHEN status ILIKE 'accepted%' THEN status ELSE $2 END, updated_at=now() WHERE id=$3 AND user_id=$4", [JSON.stringify(offer), offer.type === 'Unconditional' ? 'Offer - unconditional' : 'Offer - conditional', req.params.id, req.user.id]);
+  if (!r.rowCount) return bad(res, 'Not found', 404);
+  res.json({ ok: true });
+}));
+app.get('/api/me/offers', auth(), wrap(async (req, res) => {
+  const rows = await all("SELECT a.id, a.title, a.status, a.offer, c.country, c.tuition_inr AS course_tuition, c.living_inr FROM applications a LEFT JOIN courses c ON c.id=a.course_id WHERE a.user_id=$1 AND (a.status ILIKE 'offer%' OR a.status ILIKE 'accepted%' OR a.offer <> '{}'::jsonb) ORDER BY a.updated_at DESC", [req.user.id]);
+  const list = rows.map((r) => {
+    const o = r.offer || {}; const tuition = o.tuition_inr || r.course_tuition || 0; const living = r.living_inr || 0;
+    const net = tuition - (o.scholarship_inr || 0) + living;
+    const days = o.accept_by ? Math.round((new Date(o.accept_by) - new Date()) / 86400000) : null;
+    return { ...r, tuition, living, net_first_year: net, days_to_accept: days };
+  });
+  const uncond = list.filter((x) => (x.offer.type ? x.offer.type === 'Unconditional' : /unconditional/i.test(x.status)));
+  const pool = (uncond.length ? uncond : list).filter((x) => x.net_first_year > 0);
+  const best = pool.sort((a, b) => a.net_first_year - b.net_first_year)[0] || null;
+  const flags = list.filter((x) => x.days_to_accept !== null && x.days_to_accept <= 7 && x.days_to_accept >= 0).map((x) => ({ level: 'high', area: 'Offers', title: `${x.title}: accept within ${x.days_to_accept} days`, why: 'Offers lapse after the acceptance date.', fix: 'Decide and pay the deposit, or ask the university for an extension.' }));
+  res.json({ list, best: best && { id: best.id, title: best.title, net_first_year: best.net_first_year, reason: uncond.length ? 'Lowest first-year cost among unconditional offers' : 'Lowest first-year cost (offers still conditional)' }, flags });
+}));
+
+// ---------- mock visa interview ----------
+app.get('/api/me/interview', auth(), wrap(async (req, res) => {
+  const p = (await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]) || {}).data || {};
+  const country = req.query.country || (p.countries && p.countries[0]) || 'United Kingdom';
+  const past = await all('SELECT id, country, score, created_at FROM interviews WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10', [req.user.id]);
+  res.json({ country, questions: IV.questions(country), past });
+}));
+app.post('/api/me/interview', auth(), wrap(async (req, res) => {
+  if (!(await gate(req, res, 'interview', BILL.FREE.interviews, ['visa', 'journey'], 'mock interview'))) return;
+  const country = req.body.country || 'United Kingdom'; const qs = IV.questions(country);
+  const answers = (req.body.answers || []).slice(0, qs.length).map((a) => String(a || '').slice(0, 1500));
+  let result = await AI.scoreInterview(country, qs.map((qq, i) => ({ q: qq, a: answers[i] })));
+  let ai = !!result;
+  if (!result) result = IV.scoreAnswers(qs, answers);
+  const row = await one('INSERT INTO interviews (user_id, country, answers, score, feedback) VALUES ($1,$2,$3,$4,$5) RETURNING id', [req.user.id, country, JSON.stringify(answers), result.score, JSON.stringify(result)]);
+  await bump(req.user.id, 'interview');
+  res.json({ id: row.id, ai, ...result });
+}));
+
+// ---------- parent view ----------
+app.get('/api/parent/overview', auth('parent'), wrap(async (req, res) => {
+  const kids = await all("SELECT u.id, u.name FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.role='student' AND regexp_replace(COALESCE(p.data->>'parent_phone',''), '\\D', '', 'g') LIKE '%' || $1", [req.user.phone]);
+  const out = [];
+  for (const k of kids) {
+    const ctx = await studentContext(k.id);
+    const notes = await all('SELECT message, created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 8', [k.id]);
+    out.push({ id: k.id, name: k.name, stage: ctx.stage, stageName: C.STAGES[ctx.stage - 1], stages: C.STAGES, score: ctx.score.score,
+      urgent: ctx.flags.filter((f) => f.level === 'high').map((f) => ({ title: f.title, fix: f.fix })),
+      missingDocs: ctx.flags.filter((f) => /not uploaded/.test(f.title)).map((f) => f.doc_type),
+      apps: ctx.apps.map((a) => ({ title: a.title, status: a.status, deadline: a.deadline, offer: a.offer })),
+      countries: ctx.profile.countries || [], intake: ctx.profile.intake, updates: notes });
+  }
+  res.json({ children: out });
+}));
+
+// ---------- scheduled reminders (deadlines, offer acceptance) ----------
+async function runReminders() {
+  try {
+    const apps = await all("SELECT a.id, a.user_id, a.title, a.status, a.deadline, a.offer FROM applications a WHERE (a.deadline IS NOT NULL AND a.deadline >= current_date AND a.deadline <= current_date + 7) OR (a.offer->>'accept_by' IS NOT NULL)");
+    for (const a of apps) {
+      if (a.deadline && !/submitted|offer|review|accepted|reject/i.test(a.status)) {
+        const d = Math.round((new Date(a.deadline) - new Date(new Date().toDateString())) / 86400000);
+        if ([7, 3, 1, 0].includes(d)) await WA.once(`app:${a.id}:${d}`, () => WA.notify(a.user_id, 'deadline', `${a.title}: application ${d === 0 ? 'closes TODAY' : 'closes in ' + d + ' day' + (d === 1 ? '' : 's')}. Open FlyStudies to finish it.`, { toParent: true }));
+      }
+      const by = a.offer && a.offer.accept_by;
+      if (by && !/accepted/i.test(a.status)) {
+        const d = Math.round((new Date(by) - new Date(new Date().toDateString())) / 86400000);
+        if ([7, 3, 1].includes(d)) await WA.once(`offer:${a.id}:${d}`, () => WA.notify(a.user_id, 'offer', `${a.title}: accept your offer within ${d} day${d === 1 ? '' : 's'}.`, { toParent: true }));
+      }
+    }
+  } catch (e) { console.error('reminders', e.message); }
+}
+
 // ---------- pages ----------
 const pub = path.join(__dirname, '..', 'public');
 app.use(express.static(pub, { extensions: ['html'], maxAge: '1h' }));
@@ -431,6 +638,7 @@ app.use('/api', (req, res) => bad(res, 'Not found', 404));
 app.get(['/app', '/app/*rest'], (req, res) => res.sendFile(path.join(pub, 'app.html')));
 app.get(['/consultant', '/consultant/*rest'], (req, res) => res.sendFile(path.join(pub, 'consultant.html')));
 app.get(['/admin', '/admin/*rest'], (req, res) => res.sendFile(path.join(pub, 'admin.html')));
+app.get(['/parent', '/parent/*rest'], (req, res) => res.sendFile(path.join(pub, 'parent.html')));
 app.use((req, res) => res.status(404).sendFile(path.join(pub, 'index.html')));
 app.use((err, req, res, next) => {
   console.error(err);
@@ -438,9 +646,10 @@ app.use((err, req, res, next) => {
   bad(res, 'Something went wrong. Please try again.', 500);
 });
 
+async function grantFromWebhook(orderId, paymentId) { return grant(orderId, paymentId); }
 const PORT = process.env.PORT || 3000;
 if (require.main === module) {
   if (process.env.NODE_ENV === 'production' && SECRET === 'dev-only-change-me') { console.error('Set JWT_SECRET'); process.exit(1); }
-  migrate().then(() => app.listen(PORT, () => console.log('FlyStudies on :' + PORT))).catch((e) => { console.error(e); process.exit(1); });
+  migrate().then(() => { app.listen(PORT, () => console.log('FlyStudies on :' + PORT)); setTimeout(runReminders, 15000); setInterval(runReminders, 30 * 60e3); }).catch((e) => { console.error(e); process.exit(1); });
 }
-module.exports = { app, migrate };
+module.exports = { app, migrate, runReminders };

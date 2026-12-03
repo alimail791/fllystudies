@@ -6,6 +6,7 @@ const FS = {
     const r = await fetch(path, o);
     let j = null; try { j = await r.json(); } catch { /* not json */ }
     if (r.status === 401 && !location.pathname.startsWith('/login')) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash); throw new Error('auth'); }
+    if (r.status === 402 && j && j.upgrade) { FS.upgrade(j.error); const e = new Error(j.error); e.upgrade = true; throw e; }
     if (!r.ok) { const e = new Error((j && j.error) || 'Request failed'); FS.toast(e.message); throw e; }
     return j;
   },
@@ -22,6 +23,24 @@ const FS = {
   },
   form(el) { const o = {}; new FormData(el).forEach((v, k) => { o[k] = v; }); return o; },
   async busy(btn, fn) { const t = btn.textContent; btn.disabled = true; btn.textContent = 'Please wait…'; try { return await fn(); } finally { btn.disabled = false; btn.textContent = t; } },
+  upgrade(msg) {
+    const d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'alert');
+    d.innerHTML = `${FS.esc(msg)} <a href="/app#plans" style="color:#FDBA74;font-weight:700;margin-left:6px">See packs</a>`;
+    document.body.appendChild(d); setTimeout(() => d.remove(), 7000);
+  },
+  loadScript(src) { return new Promise((ok, no) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s); }); },
+  // Opens Razorpay checkout for a product id; resolves true when paid and verified.
+  async pay(product) {
+    const o = await FS.api('/api/billing/order', { method: 'POST', body: { product } });
+    await FS.loadScript('https://checkout.razorpay.com/v1/checkout.js');
+    return new Promise((resolve) => {
+      const rz = new window.Razorpay({ key: o.key_id, order_id: o.order_id, amount: o.amount, currency: 'INR', name: 'FlyStudies', description: o.name,
+        prefill: { name: o.user.name, contact: '+91' + o.user.phone, email: o.user.email || '' }, theme: { color: '#1D4ED8' },
+        handler: async (r) => { try { await FS.api('/api/billing/verify', { method: 'POST', body: { order_id: r.razorpay_order_id, payment_id: r.razorpay_payment_id, signature: r.razorpay_signature } }); FS.toast('Payment successful. Thank you!'); resolve(true); } catch { resolve(false); } },
+        modal: { ondismiss: () => resolve(false) } });
+      rz.open();
+    });
+  },
   async logout() { await fetch('/api/auth/logout', { method: 'POST' }); location.href = '/'; },
 };
 const COUNTRIES = ['United Kingdom', 'Canada', 'Germany', 'Australia', 'USA', 'Ireland', 'New Zealand'];

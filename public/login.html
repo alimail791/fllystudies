@@ -14,7 +14,19 @@
     <div class="chips" role="tablist">
       <button class="chip" id="tLogin" type="button" role="tab">Sign in</button>
       <button class="chip" id="tReg" type="button" role="tab">Create account</button>
+      <button class="chip" id="tOtp" type="button" role="tab" hidden>WhatsApp code</button>
     </div>
+
+    <form id="otp" class="stack" hidden>
+      <h1 class="h" style="font-size:24px">Sign in with WhatsApp</h1>
+      <label class="f">Mobile number<input name="phone" inputmode="numeric" autocomplete="tel" required placeholder="10-digit mobile"></label>
+      <button class="btn" type="button" id="sendOtp">Send code on WhatsApp</button>
+      <div id="otpStep" class="stack" hidden>
+        <label class="f">6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+        <label class="f" id="otpName" hidden>Your full name (new account)<input name="name" autocomplete="name"></label>
+        <button class="btn" type="submit">Verify &amp; continue</button>
+      </div>
+    </form>
 
     <form id="login" class="stack">
       <h1 class="h" style="font-size:24px">Welcome back</h1>
@@ -28,12 +40,14 @@
       <div class="chips" aria-label="I am a">
         <button class="chip on" type="button" data-role="student">I'm a student</button>
         <button class="chip" type="button" data-role="consultant">I'm a consultant</button>
+        <button class="chip" type="button" data-role="parent">I'm a parent</button>
       </div>
       <label class="f">Full name (as on passport)<input name="name" required autocomplete="name"></label>
       <label class="f">Mobile number<input name="phone" inputmode="numeric" autocomplete="tel" required placeholder="10-digit mobile"></label>
       <label class="f">Email (optional)<input name="email" type="email" autocomplete="email"></label>
       <label class="f">Create password (6+ characters)<input name="password" type="password" autocomplete="new-password" minlength="6" required></label>
       <label class="f" id="codeWrap">Consultant code (optional)<input name="workspace_code" placeholder="e.g. RAISE-2027"></label>
+      <p class="small muted" id="parentNote" hidden>Ask your child to add your mobile number as "Parent mobile" in their FlyStudies profile. You'll then see their progress here.</p>
       <label class="f" id="wsWrap" hidden>Consultancy name<input name="workspace_name" placeholder="e.g. Raise Overseas"></label>
       <button class="btn" type="submit">Create account</button>
       <p class="muted small">By continuing you agree that FlyStudies does not guarantee admission or visa outcomes.</p>
@@ -44,14 +58,21 @@
 <script>
 const P = new URLSearchParams(location.search);
 let role = P.get('role') === 'consultant' ? 'consultant' : 'student';
-const show = (reg) => { document.getElementById('login').hidden = reg; document.getElementById('reg').hidden = !reg; document.getElementById('tLogin').classList.toggle('on', !reg); document.getElementById('tReg').classList.toggle('on', reg); };
+const show = (mode) => { mode = mode === true ? 'reg' : mode === false ? 'login' : mode; ['login', 'reg', 'otp'].forEach((m) => { document.getElementById(m).hidden = m !== mode; }); document.getElementById('tLogin').classList.toggle('on', mode === 'login'); document.getElementById('tReg').classList.toggle('on', mode === 'reg'); document.getElementById('tOtp').classList.toggle('on', mode === 'otp'); };
+document.getElementById('tOtp').onclick = () => show('otp');
+fetch('/api/public/config').then((r) => r.json()).then((c) => { if (c.otp) document.getElementById('tOtp').hidden = false; });
+document.getElementById('sendOtp').onclick = async (e) => {
+  const f = document.getElementById('otp'); const r = await FS.busy(e.target, () => FS.api('/api/auth/otp/send', { method: 'POST', body: { phone: f.phone.value } }));
+  document.getElementById('otpStep').hidden = false; document.getElementById('otpName').hidden = r.exists; e.target.textContent = 'Resend code'; FS.toast('Code sent on WhatsApp');
+};
+document.getElementById('otp').addEventListener('submit', async (e) => { e.preventDefault(); const r = await FS.busy(e.submitter, () => FS.api('/api/auth/otp/verify', { method: 'POST', body: FS.form(e.target) })); if (r.need_name) { document.getElementById('otpName').hidden = false; FS.toast('Enter your name to create your account'); return; } go(r.role); });
 document.getElementById('tLogin').onclick = () => show(false);
 document.getElementById('tReg').onclick = () => show(true);
-const setRole = (r) => { role = r; document.querySelectorAll('[data-role]').forEach(b => b.classList.toggle('on', b.dataset.role === r)); document.getElementById('codeWrap').hidden = r !== 'student'; document.getElementById('wsWrap').hidden = r !== 'consultant'; };
+const setRole = (r) => { role = r; document.querySelectorAll('[data-role]').forEach(b => b.classList.toggle('on', b.dataset.role === r)); document.getElementById('codeWrap').hidden = r !== 'student'; document.getElementById('wsWrap').hidden = r !== 'consultant'; document.getElementById('parentNote').hidden = r !== 'parent'; };
 document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => setRole(b.dataset.role));
 setRole(role); show(P.get('mode') === 'register');
 if (P.get('code')) document.querySelector('[name=workspace_code]').value = P.get('code');
-const go = (r) => { const next = P.get('next'); location.href = next && next.startsWith('/') ? next : (r === 'admin' ? '/admin' : ['consultant','counsellor'].includes(r) ? '/consultant' : '/app'); };
+const go = (r) => { const next = P.get('next'); location.href = next && next.startsWith('/') ? next : (r === 'admin' ? '/admin' : r === 'parent' ? '/parent' : ['consultant','counsellor'].includes(r) ? '/consultant' : '/app'); };
 document.getElementById('login').addEventListener('submit', async (e) => { e.preventDefault(); const r = await FS.busy(e.submitter, () => FS.api('/api/auth/login', { method: 'POST', body: FS.form(e.target) })); go(r.role); });
 document.getElementById('reg').addEventListener('submit', async (e) => { e.preventDefault(); const r = await FS.busy(e.submitter, () => FS.api('/api/auth/register', { method: 'POST', body: { ...FS.form(e.target), role } })); go(r.role); });
 </script>

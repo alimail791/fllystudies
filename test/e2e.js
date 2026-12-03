@@ -103,7 +103,8 @@ const ok = (r, msg) => { if (r.status >= 400) { console.error(msg, r.status, r.b
   const stats = ok(await call('a', 'GET', '/api/admin/stats'), 'stats'); assert(stats.workspaces.length === 2);
   const imp = ok(await call('a', 'POST', '/api/admin/courses/import', { csv: 'university,course,country,level,field,tuition_inr,living_inr,ielts\n"Real Uni, London",MSc AI,United Kingdom,PG,Computer Science & Data,2500000,1300000,6.5\nbad,row' }), 'import');
   assert.strictEqual(imp.imported, 1); assert.strictEqual(imp.errors.length, 1);
-  const del = ok(await call('a', 'DELETE', '/api/admin/sample-courses'), 'del samples'); assert(del.deleted > 5);
+  ok(await call('a', 'DELETE', '/api/admin/sample-courses'), 'del samples');
+  const allc = ok(await call('a', 'GET', '/api/admin/courses'), 'courses'); assert(allc.length >= 20 && allc.every((c) => !c.is_sample), 'starter courses loaded');
   const rules = ok(await call('a', 'GET', '/api/admin/rules'), 'rules');
   const uk = rules.find((r) => r.country === 'United Kingdom');
   ok(await call('a', 'PUT', '/api/admin/rules/United%20Kingdom', { ...uk, checklist: uk.checklist.join('\n'), verified: true }), 'save rule');

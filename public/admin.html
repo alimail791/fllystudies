@@ -14,6 +14,8 @@
     <a class="nav" href="#overview">Overview</a>
     <a class="nav" href="#courses">Universities &amp; courses</a>
     <a class="nav" href="#rules">Country rules</a>
+    <a class="nav" href="#review">Expert review</a>
+    <a class="nav" href="#payments">Payments</a>
     <a class="nav" href="#leads">All leads</a>
     <div class="foot" style="margin-top:auto;padding:12px 8px 0"><button class="btn alt sm" onclick="FS.logout()">Sign out</button></div>
   </nav>
@@ -76,6 +78,21 @@ const views = {
         <label class="f" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="verified" ${r.verified_at ? 'checked' : ''} style="width:20px;min-height:20px"> I checked these values on the official source today</label>
         <button class="btn sm" style="align-self:flex-start">Save ${FS.esc(r.country)}</button></form>`).join('');
     V.querySelectorAll('form[data-c]').forEach((f) => f.onsubmit = async (e) => { e.preventDefault(); const b = FS.form(f); b.verified = f.verified.checked; await FS.api('/api/admin/rules/' + encodeURIComponent(f.dataset.c), { method: 'PUT', body: b }); FS.toast('Saved'); views.rules(); });
+  },
+
+  async review() {
+    const list = await FS.api('/api/admin/review');
+    V.innerHTML = head('Expert review', 'SOPs from direct students who bought the expert review pack.') + (list.map((x) => `<details class="card"><summary><b>${FS.esc(x.student)}</b> · ${FS.esc(x.kind)} · ${FS.esc(x.target || '')} <span class="muted small">${FS.date(x.updated_at)}</span></summary>
+      <label class="f" style="margin-top:10px">Edit if needed<textarea data-body="${x.id}" style="min-height:260px">${FS.esc(x.body)}</textarea></label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-sop="${x.id}" data-st="approved">Approve</button><button class="btn alt sm" data-sop="${x.id}" data-st="draft">Send back</button><a class="btn alt sm" target="_blank" rel="noopener" href="https://wa.me/91${FS.esc(x.phone)}">WhatsApp student</a></div></details>`).join('') || '<div class="card empty">Nothing waiting.</div>');
+    V.querySelectorAll('[data-sop]').forEach((b) => b.onclick = async () => { await FS.api('/api/admin/sops/' + b.dataset.sop, { method: 'PUT', body: { status: b.dataset.st, body: V.querySelector(`[data-body="${b.dataset.sop}"]`).value } }); FS.toast('Done'); views.review(); });
+  },
+
+  async payments() {
+    const list = await FS.api('/api/admin/payments');
+    const paid = list.filter((p) => p.status === 'paid').reduce((t, p) => t + p.amount_paise, 0) / 100;
+    V.innerHTML = head('Payments', `Total received (last 300): ₹${paid.toLocaleString('en-IN')}`) + `<div class="tbl"><table><tr><th>Date</th><th>Customer</th><th>Product</th><th>Amount</th><th>Status</th><th>Razorpay ID</th></tr>
+      ${list.map((p) => `<tr><td class="small">${FS.date(p.created_at)}</td><td>${FS.esc(p.name || '—')}<br><span class="muted small">${FS.esc(p.phone || '')}</span></td><td>${FS.esc(p.product)}</td><td>₹${(p.amount_paise / 100).toLocaleString('en-IN')}</td><td><span class="pill ${p.status === 'paid' ? 'ok' : ''}">${FS.esc(p.status)}</span></td><td class="small">${FS.esc(p.payment_id || p.order_id)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No payments yet</td></tr>'}</table></div>`;
   },
 
   async leads() {

@@ -18,8 +18,11 @@
     <a class="nav" href="#docs">Documents</a>
     <a class="nav" href="#sop">SOP studio</a>
     <a class="nav" href="#apps">Applications</a>
+    <a class="nav" href="#offers">Offers</a>
     <a class="nav" href="#visa">Visa &amp; funds</a>
+    <a class="nav" href="#interview">Mock interview</a>
     <a class="nav" href="#ask">Ask FlyStudies</a>
+    <a class="nav" href="#plans">Packs &amp; plans</a>
     <div class="foot" style="margin-top:auto;padding:12px 8px 0;display:flex;flex-direction:column;gap:8px">
       <span class="small" id="who" style="color:#CBD5E1"></span>
       <button class="btn alt sm" onclick="FS.logout()">Sign out</button>
@@ -72,6 +75,7 @@ const views = {
         <label class="f">Full name (exactly as on passport)<input name="name" value="${FS.esc(p.name)}"></label>
         <label class="f">Date of birth<input type="date" name="dob" value="${FS.esc(p.dob)}"></label>
         <label class="f">City<input name="city" value="${FS.esc(p.city)}"></label>
+        <label class="f">Parent mobile (they'll see your progress)<input name="parent_phone" inputmode="numeric" value="${FS.esc(p.parent_phone)}" placeholder="10-digit mobile"></label>
         <label class="f">Passport<select name="passport"><option value="">Select</option>${['yes', 'applied', 'no'].map((x) => `<option value="${x}" ${p.passport === x ? 'selected' : ''}>${x === 'yes' ? 'I have a passport' : x === 'applied' ? 'Applied' : 'Not yet'}</option>`).join('')}</select></label>
       </div></div>
       <div class="card"><b>Education</b><div class="grid">
@@ -96,8 +100,11 @@ const views = {
         <label class="f">Test<select name="english_test"><option value="">Not taken yet</option>${opt(['IELTS', 'PTE', 'TOEFL', 'Duolingo'], p.english_test)}</select></label>
         <label class="f">Overall score<input name="english_score" type="number" step="0.5" value="${FS.esc(p.english_score)}"></label>
       </div></div>
+      <div class="card"><b>Alerts</b><label class="f" style="flex-direction:row;align-items:center;gap:10px;font-weight:500"><input type="checkbox" id="wa" style="width:20px;min-height:20px"> Send me deadline and document alerts on WhatsApp</label></div>
       <button class="btn" type="submit" style="align-self:flex-start">Save profile</button>
     </form>`;
+    FS.api('/api/me/settings').then((x) => { $('#wa').checked = x.wa_alerts; });
+    $('#wa').onchange = (e) => FS.api('/api/me/settings', { method: 'PUT', body: { wa_alerts: e.target.checked } }).then(() => FS.toast('Saved'));
     $('#cty').onclick = (e) => { const b = e.target.closest('[data-c]'); if (b) { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); } };
     $('#pf').onsubmit = async (e) => {
       e.preventDefault();
@@ -203,10 +210,12 @@ const views = {
           <label class="f">Portal link<input name="portal_url" value="${FS.esc(a.portal_url)}" placeholder="https://"></label>
           <label class="f" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="fee_paid" ${a.fee_paid ? 'checked' : ''} style="width:20px;min-height:20px"> Application fee paid</label>
           <label class="f">Notes<input name="notes" value="${FS.esc(a.notes)}"></label>
+          ${/offer|accepted/i.test(a.status) ? `<button class="btn alt sm" type="button" data-offer="${a.id}" style="align-self:flex-start">${a.offer && a.offer.type ? 'Edit offer details' : 'Add offer details'}</button>` : ''}
           <div style="display:flex;gap:8px"><button class="btn sm">Save</button><button class="btn alt sm" type="button" data-del="${a.id}">Delete</button>${a.portal_url ? `<a class="btn alt sm" href="${FS.esc(a.portal_url)}" target="_blank" rel="noopener">Open portal</a>` : ''}</div></form>`;
       }).join('')}</div>` : '<div class="card empty">No applications yet. Add from your <a href="#shortlist">shortlist</a> or tap "+ Add".</div>');
     $('#add').onclick = async () => { const t = prompt('University and course'); if (t) { await FS.api('/api/me/apps', { method: 'POST', body: { title: t } }); views.apps(); } };
-    V.querySelectorAll('form[data-id]').forEach((f) => f.onsubmit = async (e) => { e.preventDefault(); const b = FS.form(f); b.fee_paid = !!f.fee_paid.checked; b.id = f.dataset.id; await FS.api('/api/me/apps', { method: 'POST', body: b }); FS.toast('Saved'); });
+    V.querySelectorAll('form[data-id]').forEach((f) => f.onsubmit = async (e) => { e.preventDefault(); const b = FS.form(f); b.fee_paid = !!f.fee_paid.checked; b.id = f.dataset.id; await FS.api('/api/me/apps', { method: 'POST', body: b }); FS.toast(/offer/i.test(b.status) ? 'Saved. Now add the offer details.' : 'Saved'); views.apps(); });
+    V.querySelectorAll('[data-offer]').forEach((b) => b.onclick = () => offerDialog(list.find((x) => String(x.id) === b.dataset.offer)));
     V.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Delete this application?')) { await FS.api('/api/me/apps/' + b.dataset.del, { method: 'DELETE' }); views.apps(); } });
   },
 
@@ -233,6 +242,57 @@ const views = {
       </div>`;
     $('#vc').onchange = (e) => { location.hash = 'visa?country=' + encodeURIComponent(e.target.value); };
     V.querySelectorAll('[data-item]').forEach((c) => c.onchange = () => FS.api('/api/me/visa/item', { method: 'POST', body: { country: d.country, item: c.dataset.item, done: c.checked } }));
+  },
+
+  async offers() {
+    const d = await FS.api('/api/me/offers');
+    V.innerHTML = head('Offer letters', 'Compare offers side by side. Add offer details from Applications when you get an offer.') +
+      (d.flags.map(FS.flag).join('')) +
+      (d.best ? `<div class="card" style="background:var(--blue-l);border-color:#C7D7FE"><b>Best value: ${FS.esc(d.best.title)}</b><span class="small">${FS.esc(d.best.reason)} · about ${FS.inr(d.best.net_first_year)} for the first year. Also weigh ranking, location and job outcomes.</span></div>` : '') +
+      (d.list.length ? `<div class="tbl"><table><tr><th>University</th><th>Type</th><th>Tuition</th><th>Scholarship</th><th>Living</th><th>First-year cost</th><th>Deposit</th><th>Accept by</th><th>Conditions</th></tr>
+      ${d.list.map((o) => `<tr${d.best && d.best.id === o.id ? ' style="background:#F0FDF4"' : ''}><td><b>${FS.esc(o.title)}</b></td><td><span class="pill ${/uncond/i.test(o.offer.type || o.status) ? 'ok' : 'warn'}">${FS.esc(o.offer.type || o.status)}</span></td><td>${FS.inr(o.tuition)}</td><td>${FS.inr(o.offer.scholarship_inr)}</td><td>${FS.inr(o.living)}</td><td><b>${FS.inr(o.net_first_year)}</b></td><td>${FS.inr(o.offer.deposit_inr)}</td>
+      <td>${o.offer.accept_by ? FS.date(o.offer.accept_by) + (o.days_to_accept !== null ? `<br><span class="small ${o.days_to_accept <= 7 ? '' : 'muted'}">${o.days_to_accept} days</span>` : '') : '—'}</td><td class="small">${FS.esc(o.offer.conditions || '—')}</td></tr>`).join('')}</table></div>`
+        : '<div class="card empty">No offers yet. When a university sends an offer, set the application status to "Offer" and tap "Add offer details".</div>');
+  },
+
+  async interview() {
+    const sp = new URLSearchParams(location.hash.split('?')[1] || '');
+    const d = await FS.api('/api/me/interview' + (sp.get('country') ? '?country=' + encodeURIComponent(sp.get('country')) : ''));
+    const speech = 'webkitSpeechRecognition' in window || 'SpeechRecognition' in window;
+    V.innerHTML = head('Mock visa interview', 'Answer like you would at the visa interview: honest, specific, 2–4 sentences each.' + (speech ? ' Tap the mic to speak.' : ''), `<label class="sr" for="ic">Country</label><select id="ic" style="width:auto">${opt(COUNTRIES, d.country)}</select>`) + `
+      <form id="iv" class="stack">${d.questions.map((qq, i) => `<div class="card"><b>Q${i + 1}. ${FS.esc(qq)}</b><label class="sr" for="a${i}">Your answer</label><textarea id="a${i}" name="a${i}" style="min-height:80px"></textarea>${speech ? `<button class="btn alt sm" type="button" data-mic="${i}" style="align-self:flex-start">Speak answer</button>` : ''}</div>`).join('')}
+      <button class="btn" style="align-self:flex-start">Get my score</button></form><div id="ires"></div>
+      ${d.past.length ? `<div class="card"><b>Past attempts</b>${d.past.map((p) => `<div class="row small"><span>${FS.esc(p.country)} · ${FS.date(p.created_at)}</span><span class="pill ${p.score >= 75 ? 'ok' : p.score >= 50 ? 'warn' : 'bad'}">${p.score}/100</span></div>`).join('')}</div>` : ''}`;
+    $('#ic').onchange = (e) => { location.hash = 'interview?country=' + encodeURIComponent(e.target.value); };
+    V.querySelectorAll('[data-mic]').forEach((b) => b.onclick = () => {
+      const R = window.SpeechRecognition || window.webkitSpeechRecognition; const rec = new R(); rec.lang = 'en-IN'; rec.interimResults = false;
+      const ta = $('#a' + b.dataset.mic); b.textContent = 'Listening…';
+      rec.onresult = (ev) => { ta.value = (ta.value + ' ' + ev.results[0][0].transcript).trim(); };
+      rec.onend = () => { b.textContent = 'Speak answer'; }; rec.onerror = () => { b.textContent = 'Speak answer'; FS.toast('Could not hear you. Type instead.'); };
+      rec.start();
+    });
+    $('#iv').onsubmit = async (e) => {
+      e.preventDefault(); const answers = d.questions.map((_, i) => $('#a' + i).value);
+      if (answers.filter((a) => a.trim()).length < Math.ceil(d.questions.length / 2)) return FS.toast('Answer at least half the questions');
+      const r = await FS.busy(e.submitter, () => FS.api('/api/me/interview', { method: 'POST', body: { country: d.country, answers } })).catch(() => null);
+      if (!r) return;
+      $('#ires').innerHTML = `<div class="card"><div class="row"><b>Your score</b><span class="pill ${r.score >= 75 ? 'ok' : r.score >= 50 ? 'warn' : 'bad'}" style="font-size:16px">${r.score}/100</span></div><p>${FS.esc(r.summary)}</p>
+        ${r.per.map((p) => `<div style="border-top:1px solid #F1F5F9;padding-top:8px"><b class="small">${FS.esc(p.q)}</b> <span class="pill">${p.score}/10</span>${(p.notes || []).map((n) => `<p class="small">• ${FS.esc(n)}</p>`).join('')}</div>`).join('')}</div>`;
+      $('#ires').scrollIntoView({ behavior: 'smooth' });
+    };
+  },
+
+  async plans() {
+    const b = await FS.api('/api/billing/status');
+    const has = (p) => b.owned.includes(p);
+    const DESC = { sop: 'Unlimited AI drafts and checks for SOP, LOR, resume and gap letters.', sop_expert: 'SOP pack plus a review by a human expert before you submit.', visa: 'Visa red-flag scan, unlimited AI document reading and mock interviews.', journey: 'Everything above, self-serve, from profile to departure.', journey_assisted: 'Full journey plus a dedicated counsellor on WhatsApp.' };
+    V.innerHTML = head('Packs & plans', b.covered_by_consultant ? 'Your consultant covers your FlyStudies features.' : 'Start free. Upgrade only for what you need.') + `
+      <div class="card"><b>Free</b><p class="small">${b.free.ai_drafts} AI SOP drafts · ${b.free.doc_reads} AI document reads · ${b.free.interviews} mock interview · all checklists, course match, funds calculator.</p>
+        <p class="muted small">Used so far: ${b.usage.ai_draft || 0} drafts · ${b.usage.doc_read || 0} reads · ${b.usage.interview || 0} interviews</p></div>
+      <div class="grid">${b.products.map((p) => `<div class="card"><b>${FS.esc(p.name)}</b><span class="h" style="font-size:26px">₹${(p.amount / 100).toLocaleString('en-IN')}</span><p class="small muted">${FS.esc(DESC[p.id] || '')}</p>
+        ${has(p.id) || (p.id === 'sop' && has('sop')) ? '<span class="pill ok" style="align-self:flex-start">Active</span>' : `<button class="btn" data-buy="${p.id}" ${b.enabled ? '' : 'disabled'}>Buy</button>`}</div>`).join('')}</div>
+      ${b.enabled ? '<p class="muted small">Secure payment by Razorpay: UPI, cards, net banking.</p>' : '<div class="flag medium"><b>Online payment opens soon</b><span class="why">Message us on WhatsApp to buy a pack today.</span></div>'}`;
+    V.querySelectorAll('[data-buy]').forEach((x) => x.onclick = async () => { if (await FS.pay(x.dataset.buy)) views.plans(); });
   },
 
   async ask() {
@@ -269,12 +329,26 @@ function bindShortlist() {
     b.dataset.on = on ? '0' : '1'; b.textContent = on ? 'Shortlist' : 'Shortlisted ✓'; b.classList.toggle('alt', !on);
   });
 }
+function offerDialog(a) {
+  const o = a.offer || {}; const dlg = $('#dlg');
+  dlg.innerHTML = `<form class="card" id="of"><h2 class="h" style="font-size:20px">Offer details: ${FS.esc(a.title)}</h2><div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+    <label class="f">Offer type<select name="type">${opt(['Conditional', 'Unconditional'], o.type || (/unconditional/i.test(a.status) ? 'Unconditional' : 'Conditional'))}</select></label>
+    <label class="f">Accept by<input type="date" name="accept_by" value="${FS.esc(o.accept_by)}"></label>
+    <label class="f">Tuition / year (₹)<input type="number" name="tuition_inr" value="${FS.esc(o.tuition_inr)}"></label>
+    <label class="f">Scholarship (₹)<input type="number" name="scholarship_inr" value="${FS.esc(o.scholarship_inr)}"></label>
+    <label class="f">Deposit to pay (₹)<input type="number" name="deposit_inr" value="${FS.esc(o.deposit_inr)}"></label>
+    <label class="f" style="grid-column:1/-1">Conditions<input name="conditions" value="${FS.esc(o.conditions)}" placeholder="e.g. Final transcript, IELTS 6.5"></label></div>
+    <div style="display:flex;gap:8px"><button class="btn">Save</button><button class="btn alt" type="button" id="ocx">Cancel</button></div></form>`;
+  dlg.showModal(); $('#ocx').onclick = () => dlg.close();
+  $('#of').onsubmit = async (e) => { e.preventDefault(); await FS.api(`/api/me/apps/${a.id}/offer`, { method: 'PUT', body: FS.form(e.target) }); dlg.close(); FS.toast('Offer saved'); location.hash = 'offers'; };
+}
 function docDialog(types) {
   const dlg = $('#dlg');
   dlg.innerHTML = `<form class="card" method="dialog" id="df"><h2 class="h" style="font-size:20px">Upload document</h2>
     <label class="f">Document type<select name="doc_type">${opt(types)}</select></label>
     <label class="f">File (PDF or photo, max 5 MB)<input type="file" name="file" accept="application/pdf,image/*"></label>
-    <p class="muted small">Type the details exactly as printed. The AI compares them across all your documents.</p>
+    <button class="btn alt sm" type="button" id="aiRead" style="align-self:flex-start">Read details with AI</button>
+    <p class="muted small" id="aiMsg">Type the details exactly as printed, or let AI read them from the file. The AI compares them across all your documents.</p>
     <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
       <label class="f">Name on document<input name="name"></label><label class="f">Date of birth<input type="date" name="dob"></label>
       <label class="f">Document number<input name="number"></label><label class="f">Issue / test date<input type="date" name="issue_date"></label>
@@ -283,6 +357,15 @@ function docDialog(types) {
     </div>
     <div style="display:flex;gap:8px"><button class="btn" value="ok">Upload</button><button class="btn alt" value="cancel" formnovalidate>Cancel</button></div></form>`;
   dlg.showModal();
+  $('#aiRead').onclick = async (e) => {
+    const f = $('#df'); if (!f.file.files[0]) return FS.toast('Choose the file first');
+    const fd = new FormData(); fd.append('file', f.file.files[0]); fd.append('doc_type', f.doc_type.value);
+    const r = await FS.busy(e.target, () => FS.api('/api/me/docs/read', { method: 'POST', body: fd })).catch(() => null);
+    if (!r) return;
+    if (!r.ai) { $('#aiMsg').textContent = r.message || 'Auto-reading is not available. Type the details.'; return; }
+    Object.entries(r.fields || {}).forEach(([k, v]) => { if (f[k]) f[k].value = v; });
+    $('#aiMsg').textContent = r.readable === false ? 'The file was hard to read. Check every field and correct it.' : 'Filled from your file. Check each field before uploading.';
+  };
   $('#df').onsubmit = async (e) => {
     if (e.submitter && e.submitter.value === 'cancel') return;
     e.preventDefault();
@@ -306,6 +389,7 @@ async function route() {
 (async () => {
   const me = await FS.api('/api/auth/me'); Object.assign(ME, me);
   if (['consultant', 'counsellor'].includes(me.user.role)) location.href = '/consultant';
+  if (me.user.role === 'parent') location.href = '/parent';
   $('#who').textContent = me.user.name;
   window.addEventListener('hashchange', route); route();
 })();

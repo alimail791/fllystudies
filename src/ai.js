@@ -4,11 +4,12 @@ const MODEL = () => process.env.AI_MODEL || 'claude-haiku-5-5';
 
 async function llm(system, user, maxTokens = 1400) {
   if (!KEY()) return null;
+  const content = typeof user === 'string' ? user : user; // string or content blocks
   try {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': KEY(), 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: MODEL(), max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] }),
+      body: JSON.stringify({ model: MODEL(), max_tokens: maxTokens, system, messages: [{ role: 'user', content }] }),
     });
     if (!r.ok) { console.error('LLM error', r.status, await r.text()); return null; }
     const j = await r.json();
@@ -53,4 +54,30 @@ async function assistant(question, ctx) {
   return { answer: hit ? hit[1] : 'I can help with courses, documents, SOP, funds and visa steps. For anything specific to your case, tap "Talk to counsellor" and a human will reply on WhatsApp.', ai: false };
 }
 
-module.exports = { draftSop, assistant, llm };
+// Read key fields from an uploaded document (image or PDF). Returns {} when AI is off or it fails.
+async function readDocument(buffer, mime, docType) {
+  if (!KEY() || !buffer) return { fields: {}, ai: false };
+  const b64 = buffer.toString('base64');
+  const block = mime === 'application/pdf'
+    ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64 } }
+    : { type: 'image', source: { type: 'base64', media_type: mime, data: b64 } };
+  const sys = 'You extract fields from Indian students\' documents for a study-abroad app. Reply with ONLY a JSON object, no prose. Use null when a field is not printed. Dates as YYYY-MM-DD. Copy names exactly as printed (do not correct spelling).';
+  const ask = `Document type: ${docType}. Return JSON with keys: name, dob, number, issue_date, expiry_date, statement_date, amount (closing balance or sanctioned amount in INR, digits only), score (overall test score if any). Also "doc_type_guess" and "readable" (true/false).`;
+  const out = await llm(sys, [block, { type: 'text', text: ask }], 600);
+  if (!out) return { fields: {}, ai: false };
+  try {
+    const j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+    const fields = {}; ['name', 'dob', 'number', 'issue_date', 'expiry_date', 'statement_date', 'amount'].forEach((k) => { if (j[k] !== null && j[k] !== undefined && j[k] !== '') fields[k] = String(j[k]).replace(k === 'amount' ? /[^0-9]/g : /^$/, ''); });
+    return { fields, ai: true, readable: j.readable !== false, guess: j.doc_type_guess || null, score: j.score || null };
+  } catch { return { fields: {}, ai: true, readable: false }; }
+}
+
+async function scoreInterview(country, qa) {
+  const sys = 'You are a strict but fair visa-interview coach for Indian students. Score each answer 0-10 for clarity, honesty, specifics (course, university, funding, career plan) and red flags (intent to settle, agent-driven, unclear funds). Reply ONLY JSON: {"score":0-100,"summary":"...","per":[{"q":"...","score":n,"notes":["..."]}]}. Notes short and practical.';
+  const out = await llm(sys, `Country: ${country}\n` + qa.map((x, i) => `Q${i + 1}: ${x.q}\nA${i + 1}: ${x.a || '(no answer)'}`).join('\n\n'), 1500);
+  if (!out) return null;
+  try { const j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); if (typeof j.score === 'number' && Array.isArray(j.per)) return j; } catch { /* fall back */ }
+  return null;
+}
+
+module.exports = { draftSop, assistant, llm, readDocument, scoreInterview };
