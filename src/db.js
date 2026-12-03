@@ -192,7 +192,30 @@ CREATE TABLE IF NOT EXISTS alerts_log (
 );
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS offer JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS plan_until TIMESTAMPTZ;
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS custom_domain TEXT UNIQUE;
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS requested_domain TEXT;
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS domain_dns JSONB;
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS logo BYTEA;
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS logo_mime TEXT;
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS tagline TEXT;
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS contact_phone TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS wa_alerts BOOLEAN NOT NULL DEFAULT true;
+CREATE TABLE IF NOT EXISTS partners (
+  id SERIAL PRIMARY KEY,
+  type TEXT NOT NULL,              -- accommodation | loan | forex | insurance | flights | sim | other
+  name TEXT NOT NULL,
+  countries TEXT[] NOT NULL DEFAULT '{}',   -- empty = all countries
+  description TEXT,
+  url TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS partner_clicks (
+  id SERIAL PRIMARY KEY,
+  partner_id INT REFERENCES partners(id) ON DELETE CASCADE,
+  user_id INT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
 CREATE INDEX IF NOT EXISTS idx_courses_country ON courses(country);
 CREATE INDEX IF NOT EXISTS idx_docs_user ON documents(user_id);
 CREATE INDEX IF NOT EXISTS idx_users_ws ON users(workspace_id);

@@ -98,6 +98,8 @@ app.post('/api/auth/register', wrap(async (req, res) => {
     const code = (String(workspace_name || name).replace(/[^A-Za-z]/g, '').slice(0, 6).toUpperCase() || 'FLY') + '-' + crypto.randomInt(1000, 9999);
     const ws = await one('INSERT INTO workspaces (name, code) VALUES ($1,$2) RETURNING id', [workspace_name || `${name}'s consultancy`, code]);
     wsId = ws.id;
+  } else if (!workspace_code && finalRole === 'student' && (await brandFor(req))) {
+    wsId = (await brandFor(req)).id;
   } else if (workspace_code && finalRole === 'student') {
     const ws = await one('SELECT id FROM workspaces WHERE upper(code)=upper($1)', [workspace_code.trim()]);
     if (!ws) return bad(res, 'Consultant code not found. Check it or leave it empty.');
@@ -135,6 +137,7 @@ app.post('/api/public/leads', wrap(async (req, res) => {
   if (!name || phone.length !== 10) return bad(res, 'Enter your name and 10-digit mobile');
   let wsId = null;
   if (workspace_code) { const ws = await one('SELECT id FROM workspaces WHERE upper(code)=upper($1)', [workspace_code]); wsId = ws && ws.id; }
+  if (!wsId) { const b = await brandFor(req); wsId = b && b.id; }
   const score = /this month|urgent|next intake|ready/i.test(interest || '') ? 'hot' : 'warm';
   await q('INSERT INTO leads (workspace_id, name, phone, email, interest, source, score) VALUES ($1,$2,$3,$4,$5,$6,$7)', [wsId, name, phone, email || null, interest || null, source || 'website', score]);
   alertStaff(wsId, `New FlyStudies lead: ${name} (${phone}) — ${interest || 'enquiry'}`).catch(() => {});
@@ -391,7 +394,7 @@ app.post('/api/c/team', auth('consultant', 'admin'), wrap(async (req, res) => {
 const admin = auth('admin');
 app.get('/api/admin/stats', admin, wrap(async (req, res) => res.json({
   users: await all('SELECT role, count(*)::int AS n FROM users GROUP BY role'),
-  workspaces: await all('SELECT w.id, w.name, w.code, w.plan, w.created_at, (SELECT count(*)::int FROM users u WHERE u.workspace_id=w.id AND u.role=\'student\') AS students FROM workspaces w ORDER BY w.created_at DESC'),
+  workspaces: await all('SELECT w.id, w.name, w.code, w.plan, w.created_at, w.custom_domain, w.requested_domain, w.domain_dns, (SELECT count(*)::int FROM users u WHERE u.workspace_id=w.id AND u.role=\'student\') AS students FROM workspaces w ORDER BY w.created_at DESC'),
   leads: await all('SELECT l.*, w.name AS workspace FROM leads l LEFT JOIN workspaces w ON w.id=l.workspace_id ORDER BY l.created_at DESC LIMIT 200'),
 })));
 app.put('/api/admin/workspaces/:id', admin, wrap(async (req, res) => { await q('UPDATE workspaces SET plan=$1 WHERE id=$2', [req.body.plan, req.params.id]); res.json({ ok: true }); }));
@@ -495,7 +498,8 @@ app.post('/api/auth/otp/verify', wrap(async (req, res) => {
   if (!u) {
     const name = String(req.body.name || '').trim();
     if (!name) return res.json({ ok: false, need_name: true });
-    u = await one("INSERT INTO users (name, phone, password_hash, role) VALUES ($1,$2,$3,$4) RETURNING *", [name, phone, await bcrypt.hash(crypto.randomBytes(12).toString('hex'), 10), ADMIN_PHONES.includes(phone) ? 'admin' : 'student']);
+    const br = await brandFor(req);
+    u = await one("INSERT INTO users (name, phone, password_hash, role, workspace_id) VALUES ($1,$2,$3,$4,$5) RETURNING *", [name, phone, await bcrypt.hash(crypto.randomBytes(12).toString('hex'), 10), ADMIN_PHONES.includes(phone) ? 'admin' : 'student', br ? br.id : null]);
     await q('INSERT INTO profiles (user_id, data, stage) VALUES ($1,$2,0)', [u.id, JSON.stringify({ name })]);
   }
   setSession(res, u); res.json({ ok: true, role: u.role });
@@ -629,6 +633,148 @@ async function runReminders() {
     }
   } catch (e) { console.error('reminders', e.message); }
 }
+
+// ---------- white-label: consultant brand by domain or ?c=CODE ----------
+const MAIN_HOSTS = /(^|\.)flystudies\.com$|\.up\.railway\.app$|^localhost$|^127\.0\.0\.1$/;
+const brandCache = new Map();
+async function brandFor(req) {
+  const host = String(req.hostname || '').toLowerCase().replace(/^www\./, '');
+  const code = String(req.query.c || req.query.code || '').trim().toUpperCase();
+  const key = host + '|' + code;
+  const hit = brandCache.get(key); if (hit && Date.now() - hit.t < 60e3) return hit.v;
+  let ws = null;
+  if (!MAIN_HOSTS.test(host)) ws = await one('SELECT id, name, code, plan, brand_color, tagline, contact_phone, (logo IS NOT NULL) AS has_logo FROM workspaces WHERE custom_domain IN ($1, $2)', [host, 'www.' + host]);
+  if (!ws && code) ws = await one('SELECT id, name, code, plan, brand_color, tagline, contact_phone, (logo IS NOT NULL) AS has_logo FROM workspaces WHERE upper(code)=$1', [code]);
+  if (ws && ws.plan === 'paused') ws = null;
+  const v = ws ? { id: ws.id, name: ws.name, code: ws.code, color: ws.brand_color, tagline: ws.tagline, phone: ws.contact_phone, logo: ws.has_logo ? `/brand/logo/${ws.id}` : null, own_domain: !MAIN_HOSTS.test(host) } : null;
+  brandCache.set(key, { t: Date.now(), v }); return v;
+}
+app.get('/api/public/brand', wrap(async (req, res) => res.json({ brand: await brandFor(req) })));
+app.get('/brand/logo/:id', wrap(async (req, res) => {
+  const w = await one('SELECT logo, logo_mime FROM workspaces WHERE id=$1', [req.params.id]);
+  if (!w || !w.logo) return res.status(404).end();
+  res.setHeader('Content-Type', w.logo_mime); res.setHeader('Cache-Control', 'public, max-age=3600'); res.send(w.logo);
+}));
+app.post('/api/c/logo', auth('consultant'), upload.single('file'), wrap(async (req, res) => {
+  const f = req.file; if (!f || !/^image\/(png|jpe?g|webp)$/.test(f.mimetype) || f.size > 500 * 1024) return bad(res, 'Upload a PNG/JPG logo under 500 KB');
+  await q('UPDATE workspaces SET logo=$1, logo_mime=$2 WHERE id=$3', [f.buffer, f.mimetype, req.user.workspace_id]); brandCache.clear(); res.json({ ok: true });
+}));
+app.get('/api/c/brand', staff, wrap(async (req, res) => res.json(await one('SELECT name, code, brand_color, tagline, contact_phone, custom_domain, requested_domain, domain_dns, plan, (logo IS NOT NULL) AS has_logo FROM workspaces WHERE id=$1', [req.user.workspace_id]))));
+const HOST_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
+app.put('/api/c/brand', auth('consultant'), wrap(async (req, res) => {
+  const b = req.body || {}; const dom = b.requested_domain ? String(b.requested_domain).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '') : null;
+  if (dom && (!HOST_RE.test(dom) || /flystudies\.com$/.test(dom))) return bad(res, 'Enter a domain you own, like study.yourname.com');
+  await q('UPDATE workspaces SET tagline=$1, contact_phone=$2, requested_domain=COALESCE($3, requested_domain) WHERE id=$4', [String(b.tagline || '').slice(0, 140) || null, cleanPhone(b.contact_phone) || null, dom, req.user.workspace_id]);
+  if (dom) alertStaff(null, `Consultant domain request: ${dom}`).catch(() => {});
+  brandCache.clear(); res.json({ ok: true });
+}));
+async function railwayAddDomain(domain) {
+  const token = process.env.RAILWAY_API_TOKEN; const P = process.env.RAILWAY_PROJECT_ID, E = process.env.RAILWAY_ENVIRONMENT_ID, S = process.env.RAILWAY_SERVICE_ID;
+  if (!token || !P || !E || !S) return { manual: true };
+  const query = 'mutation($input: CustomDomainCreateInput!) { customDomainCreate(input: $input) { id domain status { verificationToken dnsRecords { hostlabel requiredValue status } } } }';
+  const r = await fetch('https://backboard.railway.com/graphql/v2', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ query, variables: { input: { projectId: P, environmentId: E, serviceId: S, domain } } }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.errors) throw new Error((j.errors && j.errors[0] && j.errors[0].message) || 'Railway did not accept the domain');
+  const st = j.data.customDomainCreate.status || {};
+  const tok = st.verificationToken || '';
+  return { records: [...(st.dnsRecords || []).map((d) => ({ type: 'CNAME', host: d.hostlabel || '@', value: d.requiredValue })), ...(tok ? [{ type: 'TXT', host: '_railway-verify.' + domain.split('.')[0], value: tok.startsWith('railway-verify=') ? tok : 'railway-verify=' + tok }] : [])] };
+}
+app.post('/api/admin/workspaces/:id/domain', auth('admin'), wrap(async (req, res) => {
+  const dom = String(req.body.domain || '').trim().toLowerCase();
+  if (!HOST_RE.test(dom)) return bad(res, 'Invalid domain');
+  if (await one('SELECT 1 FROM workspaces WHERE custom_domain=$1 AND id<>$2', [dom, req.params.id])) return bad(res, 'Domain already used by another consultant');
+  let out;
+  try { out = await railwayAddDomain(dom); } catch (e) { return bad(res, e.message); }
+  await q('UPDATE workspaces SET custom_domain=$1, requested_domain=NULL, domain_dns=$2 WHERE id=$3', [dom, out.records ? JSON.stringify(out.records) : null, req.params.id]);
+  brandCache.clear();
+  const owner = await one("SELECT id FROM users WHERE workspace_id=$1 AND role='consultant' ORDER BY id LIMIT 1", [req.params.id]);
+  if (owner) WA.notify(owner.id, 'domain', `Your domain ${dom} is being connected. Open Team & settings in FlyStudies for the DNS records to add.`).catch(() => {});
+  res.json({ ok: true, ...out });
+}));
+app.delete('/api/admin/workspaces/:id/domain', auth('admin'), wrap(async (req, res) => { await q('UPDATE workspaces SET custom_domain=NULL, domain_dns=NULL WHERE id=$1', [req.params.id]); brandCache.clear(); res.json({ ok: true }); }));
+
+// ---------- application auto-fill helper ----------
+app.get('/api/me/apps/:id/autofill', auth(), wrap(async (req, res) => {
+  const a = await one('SELECT a.*, c.university, c.course, c.country FROM applications a LEFT JOIN courses c ON c.id=a.course_id WHERE a.id=$1 AND a.user_id=$2', [req.params.id, req.user.id]);
+  if (!a) return bad(res, 'Not found', 404);
+  const ctx = await studentContext(req.user.id); const p = ctx.profile;
+  const doc = (t) => ctx.docs.find((d) => d.doc_type === t);
+  const pass = doc('Passport'); const eng = doc('English test report');
+  const name = (pass && pass.fields.name) || p.name || req.user.name;
+  const parts = String(name).trim().split(/\s+/);
+  const pct = C.academicPercent(p);
+  const words = (a.title || '').toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3);
+  const sop = ctx.sops.find((s) => s.kind === 'SOP' && s.status === 'approved' && words.some((w) => (s.target || '').toLowerCase().includes(w)))
+    || ctx.sops.find((s) => s.kind === 'SOP' && words.some((w) => (s.target || '').toLowerCase().includes(w)))
+    || ctx.sops.find((s) => s.kind === 'SOP');
+  const resume = ctx.sops.find((s) => s.kind === 'Resume'); const gap = ctx.sops.find((s) => s.kind === 'Gap letter');
+  const sections = [
+    { title: 'Personal details', fields: [
+      ['First / given name(s)', parts.slice(0, -1).join(' ') || parts[0]], ['Last name / surname', parts.length > 1 ? parts.at(-1) : ''], ['Full name (as on passport)', name],
+      ['Date of birth', (pass && pass.fields.dob) || p.dob], ['Nationality', 'Indian'], ['Country of residence', 'India'], ['City', p.city],
+      ['Mobile', '+91 ' + req.user.phone], ['Email', req.user.email],
+      ['Passport number', pass && pass.fields.number], ['Passport issue date', pass && pass.fields.issue_date], ['Passport expiry date', pass && pass.fields.expiry_date]] },
+    { title: 'Education', fields: [
+      ['Highest qualification', p.highest_qual], ['Score', p.score ? `${p.score}${p.score_type === 'cgpa10' ? ' / 10 CGPA' : p.score_type === 'cgpa4' ? ' / 4 GPA' : '%'}` : ''],
+      ['Approx. percentage', pct ? Math.round(pct) + '%' : ''], ['Year of completion', p.pass_year], ['Backlogs', p.backlogs], ['Country of study', 'India']] },
+    { title: 'English test', fields: [['Test', p.english_test], ['Overall score', p.english_score], ['Test date', eng && eng.fields.issue_date], ['Test reference / TRF number', eng && eng.fields.number]] },
+    { title: 'Work & gaps', fields: [['Work experience (years)', p.work_years], ['Study gap (years)', p.gap_years], ['Gap explanation', p.gap_reason]] },
+    { title: 'Statements', fields: [['Personal statement / SOP', sop && sop.body], ['CV / resume text', resume && resume.body], ['Gap explanation letter', gap && gap.body]] },
+  ].map((s) => ({ ...s, fields: s.fields.map(([label, value]) => ({ label, value: value === undefined || value === null ? '' : String(value) })) }));
+  const missing = sections.flatMap((s) => s.fields.filter((f) => !f.value && !/gap|backlog|resume|work/i.test(f.label)).map((f) => f.label));
+  const uploads = ctx.docs.filter((d) => d.file_name).map((d) => ({ id: d.id, type: d.doc_type, file: d.file_name }));
+  res.json({ title: a.title, portal_url: a.portal_url, sections, missing, uploads, flags: ctx.flags.filter((f) => f.level === 'high').slice(0, 5) });
+}));
+
+// ---------- partners (accommodation, loans, forex, insurance...) ----------
+const PARTNER_TYPES = ['accommodation', 'loan', 'forex', 'insurance', 'flights', 'sim', 'other'];
+app.get('/api/me/partners', auth(), wrap(async (req, res) => {
+  const p = (await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]) || {}).data || {};
+  const country = req.query.country || (p.countries && p.countries[0]) || null;
+  const rows = await all("SELECT id, type, name, description, countries FROM partners WHERE active AND (cardinality(countries)=0 OR $1 = ANY(countries)) ORDER BY type, name", [country]);
+  res.json({ country, partners: rows });
+}));
+app.get('/go/:id', wrap(async (req, res) => {
+  const pt = await one('SELECT id, url FROM partners WHERE id=$1 AND active', [req.params.id]);
+  if (!pt || !/^https:\/\//.test(pt.url)) return res.redirect('/app#depart');
+  let uid = null; try { uid = jwt.verify(req.cookies.fs_session || '', SECRET).id; } catch { /* anonymous */ }
+  await q('INSERT INTO partner_clicks (partner_id, user_id) VALUES ($1,$2)', [pt.id, uid]);
+  res.redirect(302, pt.url);
+}));
+app.get('/api/admin/partners', auth('admin'), wrap(async (req, res) => res.json(await all('SELECT p.*, (SELECT count(*)::int FROM partner_clicks c WHERE c.partner_id=p.id) AS clicks, (SELECT count(*)::int FROM partner_clicks c WHERE c.partner_id=p.id AND c.created_at > now() - interval \'30 days\') AS clicks_30d FROM partners p ORDER BY type, name'))));
+app.post('/api/admin/partners', auth('admin'), wrap(async (req, res) => {
+  const b = req.body || {};
+  if (!PARTNER_TYPES.includes(b.type) || !b.name || !/^https:\/\//.test(b.url || '')) return bad(res, 'Type, name and an https:// link are required');
+  const countries = (Array.isArray(b.countries) ? b.countries : String(b.countries || '').split(',')).map((x) => x.trim()).filter(Boolean);
+  if (b.id) await q('UPDATE partners SET type=$1, name=$2, countries=$3, description=$4, url=$5, active=$6 WHERE id=$7', [b.type, b.name, countries, b.description || null, b.url, b.active !== false, b.id]);
+  else await q('INSERT INTO partners (type, name, countries, description, url) VALUES ($1,$2,$3,$4,$5)', [b.type, b.name, countries, b.description || null, b.url]);
+  res.json({ ok: true });
+}));
+app.delete('/api/admin/partners/:id', auth('admin'), wrap(async (req, res) => { await q('DELETE FROM partners WHERE id=$1', [req.params.id]); res.json({ ok: true }); }));
+
+// ---------- pre-departure & arrival checklists ----------
+const DEPART = ['Visa approved and passport collected', 'Flight booked (arrive before orientation)', 'Travel + health insurance arranged', 'Forex card / international debit card loaded', 'Accommodation confirmed (first 2–4 weeks at least)', 'Airport pickup or route from airport planned', 'International SIM / eSIM ready', 'Originals + 2 photocopies of all documents in hand luggage', 'Offer letter, CAS/I-20/CoE and visa printouts', 'Medicines with prescription (doctor letter)', 'Universal adapter, warm clothes as per season', 'Parents have your address and university contact'];
+const ARRIVE = {
+  'United Kingdom': ['Collect BRP / check eVisa status', 'Register with the university (enrolment)', 'Register with a GP (doctor)', 'Open a UK bank account', 'Get a UK SIM', 'Read Student visa work-hour rules'],
+  Canada: ['Collect study permit at port of entry; check details', 'Apply for SIN (Social Insurance Number)', 'Open a bank account / GIC first payout', 'Get provincial health card or university insurance', 'Get a Canadian SIM', 'Read off-campus work rules'],
+  Australia: ['Update address on ImmiAccount', 'Activate OSHC card', 'Get a Tax File Number (TFN)', 'Open a bank account', 'Get an Australian SIM', 'Read work-hour limits'],
+  Germany: ['Register your address (Anmeldung) within 14 days', 'Activate blocked account payouts', 'Get German health insurance confirmation', 'Apply for residence permit appointment', 'Enrol at the university', 'Get a German SIM'],
+  USA: ['Report to your DSO / international office (SEVIS check-in)', 'Attend orientation', 'Open a US bank account', 'Get a US SIM', 'Apply for SSN if you get a campus job', 'Read F-1 work rules (on-campus only)'],
+  Ireland: ['Register with immigration (IRP card) appointment', 'Get a PPS number if working', 'Open a bank account', 'Get an Irish SIM', 'Register with the university', 'Read Stamp 2 work-hour rules'],
+};
+app.get('/api/me/depart', auth(), wrap(async (req, res) => {
+  const p = (await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]) || {}).data || {};
+  const country = req.query.country || (p.countries && p.countries[0]) || 'United Kingdom';
+  const done = new Set((await all('SELECT item FROM visa_items WHERE user_id=$1 AND country=$2 AND done', [req.user.id, 'depart:' + country])).map((r) => r.item));
+  const mk = (list) => list.map((item) => ({ item, done: done.has(item) }));
+  const intake = p.intake ? new Date(p.intake + '-01') : null;
+  const daysLeft = intake ? Math.round((intake - new Date()) / 86400000) : null;
+  res.json({ country, countries: Object.keys(ARRIVE), days_left: daysLeft, before: mk(DEPART), arrival: mk(ARRIVE[country] || ARRIVE['United Kingdom']) });
+}));
+app.post('/api/me/depart/item', auth(), wrap(async (req, res) => {
+  await q('INSERT INTO visa_items (user_id, country, item, done) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id, country, item) DO UPDATE SET done=$4', [req.user.id, 'depart:' + req.body.country, String(req.body.item).slice(0, 200), !!req.body.done]);
+  res.json({ ok: true });
+}));
 
 // ---------- pages ----------
 const pub = path.join(__dirname, '..', 'public');

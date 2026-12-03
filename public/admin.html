@@ -16,6 +16,7 @@
     <a class="nav" href="#rules">Country rules</a>
     <a class="nav" href="#review">Expert review</a>
     <a class="nav" href="#payments">Payments</a>
+    <a class="nav" href="#partners">Partners</a>
     <a class="nav" href="#leads">All leads</a>
     <div class="foot" style="margin-top:auto;padding:12px 8px 0"><button class="btn alt sm" onclick="FS.logout()">Sign out</button></div>
   </nav>
@@ -38,8 +39,16 @@ const views = {
       <div class="card"><span class="muted">Consultants &amp; counsellors</span><span class="h" style="font-size:30px">${n('consultant') + n('counsellor')}</span></div>
       <div class="card"><span class="muted">Workspaces</span><span class="h" style="font-size:30px">${d.workspaces.length}</span></div>
       <div class="card"><span class="muted">Leads</span><span class="h" style="font-size:30px">${d.leads.length}</span></div></div>
-      <div class="card"><b>Consultant workspaces</b><div class="tbl" style="border:0"><table><tr><th>Name</th><th>Code</th><th>Students</th><th>Joined</th><th>Plan</th></tr>
-      ${d.workspaces.map((w) => `<tr><td><b>${FS.esc(w.name)}</b></td><td>${FS.esc(w.code)}</td><td>${w.students}</td><td>${FS.date(w.created_at)}</td><td><label class="sr" for="p${w.id}">Plan</label><select id="p${w.id}" data-ws="${w.id}" style="min-height:36px">${['trial', 'starter', 'growth', 'agency', 'paused'].map((p) => `<option ${p === w.plan ? 'selected' : ''}>${p}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="5" class="muted">None yet</td></tr>'}</table></div></div>`;
+      <div class="card"><b>Consultant workspaces</b><div class="tbl" style="border:0"><table><tr><th>Name</th><th>Code</th><th>Students</th><th>Joined</th><th>Plan</th><th>Domain</th></tr>
+      ${d.workspaces.map((w) => `<tr><td><b>${FS.esc(w.name)}</b></td><td>${FS.esc(w.code)}</td><td>${w.students}</td><td>${FS.date(w.created_at)}</td><td><label class="sr" for="p${w.id}">Plan</label><select id="p${w.id}" data-ws="${w.id}" style="min-height:36px">${['trial', 'starter', 'growth', 'agency', 'paused'].map((p) => `<option ${p === w.plan ? 'selected' : ''}>${p}</option>`).join('')}</select></td>
+      <td class="small">${w.custom_domain ? `<b>${FS.esc(w.custom_domain)}</b> <button class="btn alt sm" data-undom="${w.id}">Remove</button>` : w.requested_domain ? `Requested: <b>${FS.esc(w.requested_domain)}</b> <button class="btn sm" data-dom="${w.id}" data-d="${FS.esc(w.requested_domain)}">Connect</button>` : `<button class="btn alt sm" data-dom="${w.id}" data-d="">Add domain</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">None yet</td></tr>'}</table></div></div>`;
+    V.querySelectorAll('[data-dom]').forEach((b) => b.onclick = async () => {
+      const d = b.dataset.d || prompt('Consultant domain (e.g. study.example.com)'); if (!d) return;
+      const r = await FS.busy(b, () => FS.api(`/api/admin/workspaces/${b.dataset.dom}/domain`, { method: 'POST', body: { domain: d } })).catch(() => null); if (!r) return;
+      alert(r.manual ? `Saved. Railway API token is not set, so add ${d} to the web service in Railway (Settings → Networking → Custom domain) and send the DNS records to the consultant.` : 'Domain added on Railway. The consultant sees the DNS records in Team & settings:\n\n' + r.records.map((x) => `${x.type}  ${x.host}  →  ${x.value}`).join('\n'));
+      views.overview();
+    });
+    V.querySelectorAll('[data-undom]').forEach((b) => b.onclick = async () => { if (confirm('Remove this domain from the consultant?')) { await FS.api(`/api/admin/workspaces/${b.dataset.undom}/domain`, { method: 'DELETE' }); views.overview(); } });
     V.querySelectorAll('[data-ws]').forEach((s) => s.onchange = () => FS.api('/api/admin/workspaces/' + s.dataset.ws, { method: 'PUT', body: { plan: s.value } }).then(() => FS.toast('Plan updated')));
   },
 
@@ -93,6 +102,25 @@ const views = {
     const paid = list.filter((p) => p.status === 'paid').reduce((t, p) => t + p.amount_paise, 0) / 100;
     V.innerHTML = head('Payments', `Total received (last 300): ₹${paid.toLocaleString('en-IN')}`) + `<div class="tbl"><table><tr><th>Date</th><th>Customer</th><th>Product</th><th>Amount</th><th>Status</th><th>Razorpay ID</th></tr>
       ${list.map((p) => `<tr><td class="small">${FS.date(p.created_at)}</td><td>${FS.esc(p.name || '—')}<br><span class="muted small">${FS.esc(p.phone || '')}</span></td><td>${FS.esc(p.product)}</td><td>₹${(p.amount_paise / 100).toLocaleString('en-IN')}</td><td><span class="pill ${p.status === 'paid' ? 'ok' : ''}">${FS.esc(p.status)}</span></td><td class="small">${FS.esc(p.payment_id || p.order_id)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No payments yet</td></tr>'}</table></div>`;
+  },
+
+  async partners() {
+    const list = await FS.api('/api/admin/partners');
+    const T = ['accommodation', 'loan', 'forex', 'insurance', 'flights', 'sim', 'other'];
+    V.innerHTML = head('Partners', 'Referral partners shown to students on the Departure page. Clicks are counted so you can claim commission.') + `
+      <form id="pf2" class="card"><b>Add partner</b><div class="grid">
+        <label class="f">Type<select name="type">${T.map((t) => `<option>${t}</option>`).join('')}</select></label>
+        <label class="f">Name<input name="name" required></label>
+        <label class="f">Your referral link (https://)<input name="url" required placeholder="https://partner.com/?ref=flystudies"></label>
+        <label class="f">Countries (comma separated, empty = all)<input name="countries" placeholder="United Kingdom, Ireland"></label>
+        <label class="f" style="grid-column:1/-1">Short description<input name="description" maxlength="140" placeholder="e.g. Student rooms near campus, no guarantor"></label></div>
+        <button class="btn sm" style="align-self:flex-start">Add</button></form>
+      <div class="tbl"><table><tr><th>Partner</th><th>Type</th><th>Countries</th><th>Clicks (30 days / all)</th><th>Status</th><th></th></tr>
+      ${list.map((x) => `<tr><td><b>${FS.esc(x.name)}</b><br><span class="small muted">${FS.esc(x.description || '')}</span></td><td>${FS.esc(x.type)}</td><td class="small">${FS.esc((x.countries || []).join(', ') || 'All')}</td><td>${x.clicks_30d} / ${x.clicks}</td><td><span class="pill ${x.active ? 'ok' : ''}">${x.active ? 'Live' : 'Hidden'}</span></td>
+      <td style="white-space:nowrap"><button class="btn alt sm" data-tog="${x.id}">${x.active ? 'Hide' : 'Show'}</button> <button class="btn alt sm" data-pdel="${x.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No partners yet</td></tr>'}</table></div>`;
+    $('#pf2').onsubmit = async (e) => { e.preventDefault(); await FS.api('/api/admin/partners', { method: 'POST', body: FS.form(e.target) }); views.partners(); };
+    V.querySelectorAll('[data-tog]').forEach((b) => b.onclick = async () => { const x = list.find((p) => String(p.id) === b.dataset.tog); await FS.api('/api/admin/partners', { method: 'POST', body: { ...x, active: !x.active } }); views.partners(); });
+    V.querySelectorAll('[data-pdel]').forEach((b) => b.onclick = async () => { if (confirm('Delete partner?')) { await FS.api('/api/admin/partners/' + b.dataset.pdel, { method: 'DELETE' }); views.partners(); } });
   },
 
   async leads() {

@@ -135,10 +135,31 @@ const views = {
           <p class="small">Student join code: <b>${FS.esc(ME.workspace.code)}</b></p>
           <p class="small muted">Join link: ${FS.esc(joinLink())}</p>
           <button class="btn sm" style="align-self:flex-start">Save</button></form>
+        <div class="card" id="brandCard"><b>Your brand &amp; website</b><p class="muted small">Loading…</p></div>
         <div class="card" id="billing"><b>Plan &amp; billing</b><p class="muted small">Loading…</p></div>
         <div class="card"><b>Team</b>${team.map((t) => `<div class="row small"><span>${FS.esc(t.name)} · ${FS.esc(t.phone)}</span><span class="pill">${FS.esc(t.role)}</span></div>`).join('')}
           ${ME.user.role === 'consultant' ? `<form id="tf" class="stack"><div class="grid"><label class="f">Counsellor name<input name="name" required></label><label class="f">Mobile<input name="phone" required inputmode="numeric"></label></div><button class="btn sm" style="align-self:flex-start">Add counsellor</button></form>` : ''}</div>
       </div>`;
+    FS.api('/api/c/brand').then((w) => {
+      const share = `${location.origin}/?c=${encodeURIComponent(w.code)}`;
+      const owner = ME.user.role === 'consultant';
+      $('#brandCard').innerHTML = `<b>Your brand &amp; website</b>
+        <p class="small">Your branded page (works now): <a href="${FS.esc(share)}" target="_blank" rel="noopener">${FS.esc(share)}</a></p>
+        ${w.custom_domain ? `<p class="small">Own domain: <b>${FS.esc(w.custom_domain)}</b></p>${(w.domain_dns || []).length ? `<p class="small">Add these records at your domain provider (GoDaddy etc.):</p><div class="tbl"><table><tr><th>Type</th><th>Name</th><th>Value</th></tr>${w.domain_dns.map((r) => `<tr><td>${FS.esc(r.type)}</td><td>${FS.esc(r.host)}</td><td class="small" style="word-break:break-all">${FS.esc(r.value)}</td></tr>`).join('')}</table></div>` : '<p class="muted small">FlyStudies will send you the DNS records to add.</p>'}`
+          : w.requested_domain ? `<p class="small">Domain requested: <b>${FS.esc(w.requested_domain)}</b> · FlyStudies will connect it and send you the DNS records.</p>` : ''}
+        ${owner ? `<form id="bf" class="stack">
+          <label class="f">Logo (PNG/JPG, under 500 KB)<input type="file" name="logo" accept="image/png,image/jpeg,image/webp"></label>
+          <label class="f">Tagline on your page<input name="tagline" maxlength="140" value="${FS.esc(w.tagline)}" placeholder="e.g. Trusted overseas education guidance since 2015"></label>
+          <label class="f">WhatsApp number for students<input name="contact_phone" inputmode="numeric" value="${FS.esc(w.contact_phone)}"></label>
+          ${w.custom_domain ? '' : `<label class="f">Your own domain (Agency plan)<input name="requested_domain" placeholder="e.g. study.raiseoverseas.com" value="${FS.esc(w.requested_domain)}"></label>`}
+          <button class="btn sm" style="align-self:flex-start">Save brand</button></form>` : ''}`;
+      if ($('#bf')) $('#bf').onsubmit = async (e) => {
+        e.preventDefault(); const f = e.target;
+        if (f.logo.files[0]) { const fd = new FormData(); fd.append('file', f.logo.files[0]); await FS.api('/api/c/logo', { method: 'POST', body: fd }); }
+        await FS.api('/api/c/brand', { method: 'PUT', body: { tagline: f.tagline.value, contact_phone: f.contact_phone.value, requested_domain: f.requested_domain ? f.requested_domain.value : '' } });
+        FS.toast('Brand saved'); views.settings();
+      };
+    });
     FS.api('/api/billing/status').then((b) => {
       const ws = b.workspace || {}; const until = ws.plan_until ? FS.date(ws.plan_until) : null;
       $('#billing').innerHTML = `<b>Plan &amp; billing</b><p>Current plan: <b>${FS.esc(ws.plan || 'trial')}</b>${until ? ' · paid till ' + until : ''} · up to ${b.limits[ws.plan || 'trial']} active students</p>

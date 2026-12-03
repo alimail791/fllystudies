@@ -67,6 +67,16 @@ async function seed({ q, one }) {
     await q('DELETE FROM courses WHERE is_sample');
     await q("INSERT INTO settings (key, value) VALUES ('starter_courses_v1', now()::text) ON CONFLICT DO NOTHING");
   }
+  // Batch 2: add once, skipping any course that already exists (same university + course).
+  if (!(await one("SELECT 1 FROM settings WHERE key='starter_courses_v2'"))) {
+    const { STARTER_V2 } = require('./starter-courses');
+    const cols = Object.keys(STARTER_V2[0]);
+    for (const c of STARTER_V2) {
+      if (await one('SELECT 1 FROM courses WHERE lower(university)=lower($1) AND lower(course)=lower($2)', [c.university, c.course])) continue;
+      await q(`INSERT INTO courses (${cols.join(',')}) VALUES (${cols.map((_, i) => '$' + (i + 1)).join(',')})`, cols.map((k) => c[k]));
+    }
+    await q("INSERT INTO settings (key, value) VALUES ('starter_courses_v2', now()::text) ON CONFLICT DO NOTHING");
+  }
   const c = await one('SELECT count(*)::int AS n FROM courses');
   if (c.n === 0 && process.env.SEED_SAMPLE_COURSES === 'true') {
     for (const s of SAMPLE_COURSES) {

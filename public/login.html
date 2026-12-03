@@ -9,7 +9,7 @@
 </head>
 <body>
 <main class="wrap" style="max-width:460px;padding-top:40px;padding-bottom:40px">
-  <a href="/" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);margin-bottom:22px"><span class="logo">FS</span><b class="h" style="font-size:22px">FlyStudies</b></a>
+  <a href="/" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);margin-bottom:22px"><span class="logo" data-brand-logo>FS</span><span style="display:flex;flex-direction:column"><b class="h" style="font-size:22px" data-brand-name>FlyStudies</b><span class="small muted" data-powered hidden>powered by FlyStudies</span></span></a>
   <div class="card" style="padding:22px">
     <div class="chips" role="tablist">
       <button class="chip" id="tLogin" type="button" role="tab">Sign in</button>
@@ -39,7 +39,7 @@
       <h1 class="h" style="font-size:24px">Start free</h1>
       <div class="chips" aria-label="I am a">
         <button class="chip on" type="button" data-role="student">I'm a student</button>
-        <button class="chip" type="button" data-role="consultant">I'm a consultant</button>
+        <button class="chip" type="button" data-role="consultant" data-hide-branded>I'm a consultant</button>
         <button class="chip" type="button" data-role="parent">I'm a parent</button>
       </div>
       <label class="f">Full name (as on passport)<input name="name" required autocomplete="name"></label>
@@ -55,6 +55,7 @@
   </div>
 </main>
 <script src="/js/fs.js"></script>
+<script src="/js/brand.js"></script>
 <script>
 const P = new URLSearchParams(location.search);
 let role = P.get('role') === 'consultant' ? 'consultant' : 'student';

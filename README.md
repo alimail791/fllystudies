@@ -24,6 +24,7 @@ AI one-stop study-abroad platform for Indian students and education consultants.
 | `WA_OTP_TEMPLATE` | optional | Approved AUTHENTICATION template name (default `flystudies_otp`) |
 | `WA_ALERT_TEMPLATE` | optional | Approved UTILITY template with one body variable (default `flystudies_alert`) |
 | `WA_TEMPLATE_LANG` | optional | Template language code (default `en`) |
+| `RAILWAY_API_TOKEN` | optional | Lets Admin connect consultant domains on Railway automatically (otherwise add them in Railway by hand) |
 
 ## Run locally
 ```
@@ -42,6 +43,11 @@ npm test   # end-to-end checks (drops and recreates the schema of the DB in DATA
 - WhatsApp: OTP sign-in; alerts for deadlines (7/3/1/0 days), offer acceptance, document/SOP reviews, stage changes, payments; new-lead alerts to consultants.
 - AI document reading (needs ANTHROPIC_API_KEY), parent view (/parent), offer comparison, mock visa interview with voice input.
 - Starter course list of real universities (src/starter-courses.js), loaded once.
+
+## v3
+- 102 real courses (two batches, each loaded once; admin edits survive restarts).
+- White-label: consultant brand (logo, colour, tagline, WhatsApp) on their own domain or via `/?c=CODE`; sign-ups and leads there join that consultant.
+- Application auto-fill helper (copy-ready answers + files), partner referral links with click tracking (`/go/:id`), pre-departure and arrival checklists.
 
 ## Next ideas
 Own-domain white-label for consultants, university application auto-fill, accommodation partners, Senda campaigns.

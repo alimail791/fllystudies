@@ -10,7 +10,7 @@
 <body>
 <div class="shell">
   <nav class="side" aria-label="App">
-    <a class="brand" href="#dashboard"><span class="logo">FS</span><b class="h" style="font-size:18px">FlyStudies</b></a>
+    <a class="brand" href="#dashboard"><span class="logo" data-brand-logo>FS</span><span style="display:flex;flex-direction:column"><b class="h" style="font-size:18px" data-brand-name>FlyStudies</b><span class="small" data-powered hidden style="color:#CBD5E1">powered by FlyStudies</span></span></a>
     <a class="nav" href="#dashboard">Dashboard</a>
     <a class="nav" href="#profile">Profile</a>
     <a class="nav" href="#courses">Course finder</a>
@@ -21,6 +21,7 @@
     <a class="nav" href="#offers">Offers</a>
     <a class="nav" href="#visa">Visa &amp; funds</a>
     <a class="nav" href="#interview">Mock interview</a>
+    <a class="nav" href="#depart">Departure &amp; stay</a>
     <a class="nav" href="#ask">Ask FlyStudies</a>
     <a class="nav" href="#plans">Packs &amp; plans</a>
     <div class="foot" style="margin-top:auto;padding:12px 8px 0;display:flex;flex-direction:column;gap:8px">
@@ -32,6 +33,7 @@
 </div>
 <dialog id="dlg"></dialog>
 <script src="/js/fs.js"></script>
+<script src="/js/brand.js"></script>
 <script>
 const $ = (s, el = document) => el.querySelector(s);
 const V = $('#view');
@@ -211,11 +213,12 @@ const views = {
           <label class="f" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="fee_paid" ${a.fee_paid ? 'checked' : ''} style="width:20px;min-height:20px"> Application fee paid</label>
           <label class="f">Notes<input name="notes" value="${FS.esc(a.notes)}"></label>
           ${/offer|accepted/i.test(a.status) ? `<button class="btn alt sm" type="button" data-offer="${a.id}" style="align-self:flex-start">${a.offer && a.offer.type ? 'Edit offer details' : 'Add offer details'}</button>` : ''}
-          <div style="display:flex;gap:8px"><button class="btn sm">Save</button><button class="btn alt sm" type="button" data-del="${a.id}">Delete</button>${a.portal_url ? `<a class="btn alt sm" href="${FS.esc(a.portal_url)}" target="_blank" rel="noopener">Open portal</a>` : ''}</div></form>`;
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm">Save</button><button class="btn alt sm" type="button" data-fill="${a.id}">Auto-fill helper</button><button class="btn alt sm" type="button" data-del="${a.id}">Delete</button>${a.portal_url ? `<a class="btn alt sm" href="${FS.esc(a.portal_url)}" target="_blank" rel="noopener">Open portal</a>` : ''}</div></form>`;
       }).join('')}</div>` : '<div class="card empty">No applications yet. Add from your <a href="#shortlist">shortlist</a> or tap "+ Add".</div>');
     $('#add').onclick = async () => { const t = prompt('University and course'); if (t) { await FS.api('/api/me/apps', { method: 'POST', body: { title: t } }); views.apps(); } };
     V.querySelectorAll('form[data-id]').forEach((f) => f.onsubmit = async (e) => { e.preventDefault(); const b = FS.form(f); b.fee_paid = !!f.fee_paid.checked; b.id = f.dataset.id; await FS.api('/api/me/apps', { method: 'POST', body: b }); FS.toast(/offer/i.test(b.status) ? 'Saved. Now add the offer details.' : 'Saved'); views.apps(); });
     V.querySelectorAll('[data-offer]').forEach((b) => b.onclick = () => offerDialog(list.find((x) => String(x.id) === b.dataset.offer)));
+    V.querySelectorAll('[data-fill]').forEach((b) => b.onclick = () => fillDialog(b.dataset.fill));
     V.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Delete this application?')) { await FS.api('/api/me/apps/' + b.dataset.del, { method: 'DELETE' }); views.apps(); } });
   },
 
@@ -282,6 +285,25 @@ const views = {
     };
   },
 
+  async depart() {
+    const sp = new URLSearchParams(location.hash.split('?')[1] || '');
+    const q = sp.get('country') ? '?country=' + encodeURIComponent(sp.get('country')) : '';
+    const [d, pt] = await Promise.all([FS.api('/api/me/depart' + q), FS.api('/api/me/partners' + q)]);
+    const TYPES = { accommodation: 'Accommodation', loan: 'Education loans', forex: 'Forex & money transfer', insurance: 'Insurance', flights: 'Flights', sim: 'SIM / eSIM', other: 'Other services' };
+    const groups = Object.keys(TYPES).map((t) => [t, pt.partners.filter((x) => x.type === t)]).filter(([, l]) => l.length);
+    const box = (list, key) => list.map((c) => `<label class="f" style="flex-direction:row;align-items:center;gap:10px;font-weight:500;min-height:36px"><input type="checkbox" data-dep="${FS.esc(c.item)}" ${c.done ? 'checked' : ''} style="width:20px;min-height:20px">${FS.esc(c.item)}</label>`).join('');
+    const doneN = d.before.filter((c) => c.done).length;
+    V.innerHTML = head('Departure & stay', d.days_left !== null && d.days_left > 0 ? `About ${d.days_left} days to your intake` : 'Get ready to fly', `<label class="sr" for="dc">Country</label><select id="dc" style="width:auto">${opt(d.countries, d.country)}</select>`) + `
+      <div class="grid-2" style="align-items:start">
+        <div class="card"><div class="row"><b>Before you fly</b><span class="pill ${doneN === d.before.length ? 'ok' : 'info'}">${doneN}/${d.before.length}</span></div>${box(d.before)}</div>
+        <div class="stack"><div class="card"><b>First 2 weeks in ${FS.esc(d.country)}</b>${box(d.arrival)}</div>
+          <div class="card"><b>Trusted partners</b>${groups.length ? groups.map(([t, l]) => `<b class="small" style="margin-top:6px">${TYPES[t]}</b>${l.map((x) => `<div class="row small" style="border-top:1px solid #F1F5F9;padding-top:6px"><span><b>${FS.esc(x.name)}</b>${x.description ? ' · ' + FS.esc(x.description) : ''}</span><a class="btn alt sm" href="/go/${x.id}" target="_blank" rel="noopener">Open</a></div>`).join('')}`).join('') : '<p class="muted small">Partner offers for housing, loans, forex and insurance will appear here.</p>'}
+          <p class="muted small">Compare before you pay. FlyStudies may earn a referral fee; it never changes your price.</p></div></div>
+      </div>`;
+    $('#dc').onchange = (e) => { location.hash = 'depart?country=' + encodeURIComponent(e.target.value); };
+    V.querySelectorAll('[data-dep]').forEach((c) => c.onchange = () => FS.api('/api/me/depart/item', { method: 'POST', body: { country: d.country, item: c.dataset.dep, done: c.checked } }));
+  },
+
   async plans() {
     const b = await FS.api('/api/billing/status');
     const has = (p) => b.owned.includes(p);
@@ -328,6 +350,21 @@ function bindShortlist() {
     await FS.api('/api/me/shortlist/' + b.dataset.sl, { method: on ? 'DELETE' : 'POST' });
     b.dataset.on = on ? '0' : '1'; b.textContent = on ? 'Shortlist' : 'Shortlisted ✓'; b.classList.toggle('alt', !on);
   });
+}
+async function fillDialog(id) {
+  const d = await FS.api(`/api/me/apps/${id}/autofill`); const dlg = $('#dlg');
+  const all = d.sections.map((s) => `## ${s.title}\n` + s.fields.filter((f) => f.value).map((f) => `${f.label}: ${f.value}`).join('\n')).join('\n\n');
+  dlg.innerHTML = `<div class="card" style="max-height:85vh;overflow:auto"><div class="row"><h2 class="h" style="font-size:20px">Auto-fill: ${FS.esc(d.title)}</h2><button class="btn alt sm" id="fx">Close</button></div>
+    <p class="small muted">Open the university portal, then tap "Copy" next to each field and paste it in. Check every value before you submit.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">${d.portal_url ? `<a class="btn sm" href="${FS.esc(d.portal_url)}" target="_blank" rel="noopener">Open portal</a>` : ''}<button class="btn alt sm" id="fall">Copy everything</button></div>
+    ${d.flags.length ? '<b class="small">Fix these first</b>' + d.flags.map(FS.flag).join('') : ''}
+    ${d.missing.length ? `<div class="flag medium"><b>Missing in your profile</b><span class="why">${FS.esc(d.missing.join(', '))}</span><span class="fix">Add them in Profile or Documents so they fill in here.</span></div>` : ''}
+    ${d.sections.map((s, si) => `<b style="margin-top:8px">${FS.esc(s.title)}</b>${s.fields.map((f, fi) => `<div class="row small" style="border-top:1px solid #F1F5F9;padding-top:6px;flex-wrap:nowrap"><span style="min-width:0"><span class="muted">${FS.esc(f.label)}</span><br><span style="white-space:pre-wrap;${f.value.length > 200 ? 'display:block;max-height:80px;overflow:hidden' : ''}">${FS.esc(f.value || '—')}</span></span>${f.value ? `<button class="btn alt sm" data-cp="${si}.${fi}" aria-label="Copy ${FS.esc(f.label)}">Copy</button>` : ''}</div>`).join('')}`).join('')}
+    ${d.uploads.length ? `<b style="margin-top:8px">Files to upload</b>${d.uploads.map((u) => `<div class="row small"><span>${FS.esc(u.type)} · ${FS.esc(u.file)}</span><a class="btn alt sm" href="/api/docs/${u.id}/file" target="_blank" rel="noopener">Download</a></div>`).join('')}` : ''}</div>`;
+  dlg.showModal(); $('#fx').onclick = () => dlg.close();
+  const copy = async (t) => { try { await navigator.clipboard.writeText(t); FS.toast('Copied'); } catch { FS.toast('Copy not allowed; select and copy manually'); } };
+  $('#fall').onclick = () => copy(all);
+  dlg.querySelectorAll('[data-cp]').forEach((b) => b.onclick = () => { const [si, fi] = b.dataset.cp.split('.').map(Number); copy(d.sections[si].fields[fi].value); });
 }
 function offerDialog(a) {
   const o = a.offer || {}; const dlg = $('#dlg');
@@ -391,6 +428,7 @@ async function route() {
   if (['consultant', 'counsellor'].includes(me.user.role)) location.href = '/consultant';
   if (me.user.role === 'parent') location.href = '/parent';
   $('#who').textContent = me.user.name;
+  if (me.workspace && window.FSApplyBrand) window.FSApplyBrand(me.workspace.code);
   window.addEventListener('hashchange', route); route();
 })();
 </script>
