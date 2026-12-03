@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /app
+Disallow: /consultant
+Disallow: /admin
+Disallow: /api/
+Sitemap: https://www.flystudies.com/sitemap.xml

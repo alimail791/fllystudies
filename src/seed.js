@@ -5,15 +5,15 @@
 const COMMON = ['Passport (valid for the whole course)', 'Offer / admission letter', 'Academic transcripts & certificates', 'English test score report', 'Statement of Purpose', 'Funds proof (bank statements / loan sanction)', 'Passport-size photos'];
 
 const RULES = [
-  { country: 'United Kingdom', visa_name: 'Student visa', currency: 'GBP', living_per_month: 1171, living_months: 9, fixed_funds: null, inr_rate: 112, funds_hold_days: 28, statement_max_age_days: 31,
+  { country: 'United Kingdom', visa_name: 'Student visa', currency: 'GBP', living_per_month: 1203, living_months: 9, fixed_funds: null, inr_rate: 112, funds_hold_days: 28, statement_max_age_days: 31,
     checklist: [...COMMON, 'CAS number from university', 'TB test certificate', 'ATAS certificate (only for some science courses)', 'Immigration Health Surcharge payment'],
-    source_url: 'https://www.gov.uk/student-visa/money', notes: 'Living cost is higher for London (about 1,529 GBP/month). Funds must be held for 28 consecutive days. Confirm the current amounts on GOV.UK.' },
-  { country: 'Canada', visa_name: 'Study permit', currency: 'CAD', living_per_month: null, living_months: null, fixed_funds: 22895, inr_rate: 62, funds_hold_days: 0, statement_max_age_days: 30,
+    source_url: 'https://www.gov.uk/student-visa/money', notes: 'From 30 Nov 2026: 1,203 GBP/month outside London, 1,570 GBP/month in London (max 9 months). Funds must be held for 28 consecutive days. Confirm the current amounts on GOV.UK.' },
+  { country: 'Canada', visa_name: 'Study permit', currency: 'CAD', living_per_month: null, living_months: null, fixed_funds: 23448, inr_rate: 62, funds_hold_days: 0, statement_max_age_days: 30,
     checklist: [...COMMON, 'Provincial Attestation Letter (PAL), if required', 'GIC certificate (if using GIC)', 'Medical exam (if required)', 'Biometrics'],
-    source_url: 'https://www.canada.ca/en/immigration-refugees-citizenship/services/study-canada/study-permit/get-documents/financial-support.html', notes: 'Proof of living funds plus first-year tuition and travel. Verify the current amount on canada.ca.' },
+    source_url: 'https://www.canada.ca/en/immigration-refugees-citizenship/services/study-canada/study-permit/get-documents/financial-support.html', notes: 'From 1 Sep 2026: CAD 23,448 living funds for a single applicant outside Quebec, plus first-year tuition and travel. Confirm the current amount on canada.ca.' },
   { country: 'Germany', visa_name: 'National student visa', currency: 'EUR', living_per_month: null, living_months: null, fixed_funds: 11904, inr_rate: 98, funds_hold_days: 0, statement_max_age_days: 30,
     checklist: [...COMMON, 'Blocked account confirmation', 'APS certificate', 'Health insurance', 'Motivation letter / CV (Europass)'],
-    source_url: 'https://india.diplo.de', notes: 'Blocked account amount is set yearly. Verify with the German Mission in India.' },
+    source_url: 'https://india.diplo.de', notes: 'Blocked account: EUR 11,904 per year (EUR 992 per month) for 2026. Confirm with the German Mission in India.' },
   { country: 'Australia', visa_name: 'Student visa (subclass 500)', currency: 'AUD', living_per_month: null, living_months: null, fixed_funds: 29710, inr_rate: 57, funds_hold_days: 0, statement_max_age_days: 30,
     checklist: [...COMMON, 'Confirmation of Enrolment (CoE)', 'Overseas Student Health Cover (OSHC)', 'Genuine Student (GS) statement', 'Health exam & biometrics'],
     source_url: 'https://immi.homeaffairs.gov.au', notes: 'Living cost amount is updated by Home Affairs. Confirm the current amount on the official website.' },
@@ -50,6 +50,12 @@ async function seed({ q, one }) {
     await q(`INSERT INTO country_rules (country, visa_name, currency, living_per_month, living_months, fixed_funds, inr_rate, funds_hold_days, statement_max_age_days, checklist, source_url, notes)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (country) DO NOTHING`,
       [r.country, r.visa_name, r.currency, r.living_per_month, r.living_months, r.fixed_funds, r.inr_rate, r.funds_hold_days, r.statement_max_age_days, JSON.stringify(r.checklist), r.source_url, r.notes]);
+  }
+  // Upgrade older seeded values (only rows an admin has not verified/edited).
+  for (const r of RULES) {
+    await q(`UPDATE country_rules SET living_per_month=$2, fixed_funds=$3, notes=$4
+             WHERE country=$1 AND verified_at IS NULL AND (living_per_month IN (1171) OR fixed_funds IN (22895) OR (country='Germany' AND notes LIKE 'Blocked account amount is set yearly%'))`,
+      [r.country, r.living_per_month, r.fixed_funds, r.notes]);
   }
   const c = await one('SELECT count(*)::int AS n FROM courses');
   if (c.n === 0) {
