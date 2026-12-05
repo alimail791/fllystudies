@@ -850,7 +850,20 @@ app.get('/api/me/partners', auth(), wrap(async (req, res) => {
   const rows = await all("SELECT id, type, name, description, countries FROM partners WHERE active AND (cardinality(countries)=0 OR $1 = ANY(countries)) ORDER BY type, name", [country]);
   res.json({ country, partners: rows });
 }));
+// Short, trusted-looking links for weekly FlyStudies messages: /go/fs_<topic>?s=<source>&r=<ref>
+// hands off to the YNeet backend's click tracker (/api/go/<topic>), which counts the click and
+// redirects back here with UTM tags. Only fs_* topics, so this is never an open redirect.
+const FS_TRACK = () => (process.env.FS_TRACK_URL || 'https://raiseacademy-production.up.railway.app/api/go').replace(/\/$/, '');
+app.get('/go/:id', wrap(async (req, res, next) => {
+  const topic = String(req.params.id || '').toLowerCase();
+  if (!/^fs_[a-z_]{1,30}$/.test(topic)) return next();
+  const qs = new URLSearchParams();
+  if (req.query.s) qs.set('s', String(req.query.s).slice(0, 4));
+  if (req.query.r) qs.set('r', String(req.query.r).slice(0, 40));
+  res.redirect(302, `${FS_TRACK()}/${topic}${qs.size ? '?' + qs : ''}`);
+}));
 app.get('/go/:id', wrap(async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) return res.redirect('/blog');
   const pt = await one('SELECT id, url FROM partners WHERE id=$1 AND active', [req.params.id]);
   if (!pt || !/^https:\/\//.test(pt.url)) return res.redirect('/app#depart');
   let uid = null; try { uid = jwt.verify(req.cookies.fs_session || '', SECRET).id; } catch { /* anonymous */ }
