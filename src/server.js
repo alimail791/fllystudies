@@ -7,9 +7,11 @@ const cookieParser = require('cookie-parser');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
-const { q, one, all, migrate } = require('./db');
+const { q, one, all, migrate: migrateDb } = require('./db');
+const migrate = async () => { await migrateDb(); await require('./blog').migrate(); };
 const C = require('./checks');
 const AI = require('./ai');
+const MAIL = require('./mail');
 
 const app = express();
 const SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
@@ -110,6 +112,7 @@ app.post('/api/auth/register', wrap(async (req, res) => {
   const u = await one('INSERT INTO users (name, phone, email, password_hash, role, workspace_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, name, role', [name.trim(), phone, email || null, hash, finalRole, wsId]);
   await q('INSERT INTO profiles (user_id, data, stage) VALUES ($1,$2,0)', [u.id, JSON.stringify({ name: name.trim() })]);
   if (wsId && u.role === 'student') alertStaff(wsId, `New student joined with your code: ${u.name} (${phone}).`).catch(() => {});
+  MAIL.signupAlert({ ...u, phone, email }, { method: 'Mobile + password', workspace: workspace_code || workspace_name || null }).catch(() => {});
   setSession(res, u); res.json({ ok: true, role: u.role });
 }));
 
@@ -121,6 +124,74 @@ app.post('/api/auth/login', wrap(async (req, res) => {
   if (ADMIN_PHONES.includes(phone) && u.role !== 'admin') { await q("UPDATE users SET role='admin' WHERE id=$1", [u.id]); u.role = 'admin'; }
   setSession(res, u); res.json({ ok: true, role: u.role });
 }));
+// ---------- Google sign-in (Google Identity Services ID token, checked with Google's tokeninfo) ----------
+async function verifyGoogle(credential) {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId) throw Object.assign(new Error('Google sign-in is not set up yet'), { status: 400 });
+  const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(String(credential || ''))}`, { signal: AbortSignal.timeout(8000) });
+  const info = r.ok ? await r.json().catch(() => null) : null;
+  const ok = info && clientId.split(',').map((s) => s.trim()).includes(info.aud) && ['accounts.google.com', 'https://accounts.google.com'].includes(info.iss)
+    && Number(info.exp) * 1000 > Date.now() && (info.email_verified === true || info.email_verified === 'true') && info.email && info.sub;
+  if (!ok) throw Object.assign(new Error('Google sign-in failed. Please try again.'), { status: 401 });
+  return { sub: info.sub, email: String(info.email).toLowerCase(), name: info.name || String(info.email).split('@')[0] };
+}
+app.post('/api/auth/google', wrap(async (req, res) => {
+  if (limit('g:' + req.ip, 30, 3600e3)) return bad(res, 'Too many attempts, try later', 429);
+  let g; try { g = await verifyGoogle(req.body.credential); } catch (e) { return bad(res, e.message, e.status || 400); }
+  let u = await one('SELECT * FROM users WHERE google_sub=$1', [g.sub]) || await one('SELECT * FROM users WHERE lower(email)=$1 ORDER BY id LIMIT 1', [g.email]);
+  if (u) {
+    if (!u.google_sub) await q('UPDATE users SET google_sub=$1 WHERE id=$2', [g.sub, u.id]);
+    if (ADMIN_PHONES.includes(u.phone) && u.role !== 'admin') { await q("UPDATE users SET role='admin' WHERE id=$1", [u.id]); u.role = 'admin'; }
+    setSession(res, u); return res.json({ ok: true, role: u.role });
+  }
+  // New account: ask for the WhatsApp mobile once (alerts, OTP and counsellor calls use it).
+  const gtoken = jwt.sign({ g }, SECRET, { expiresIn: '20m' });
+  res.json({ ok: false, need_phone: true, gtoken, name: g.name, email: g.email });
+}));
+app.post('/api/auth/google/complete', wrap(async (req, res) => {
+  if (limit('gc:' + req.ip, 15, 3600e3)) return bad(res, 'Too many attempts, try later', 429);
+  let g; try { ({ g } = jwt.verify(String(req.body.gtoken || ''), SECRET)); } catch { return bad(res, 'Google sign-in expired. Tap "Continue with Google" again.', 401); }
+  const phone = cleanPhone(req.body.phone);
+  if (phone.length !== 10) return bad(res, 'Enter your 10-digit WhatsApp mobile');
+  if (await one('SELECT 1 FROM users WHERE phone=$1', [phone])) return bad(res, 'This mobile already has an account. Sign in with your password or WhatsApp code.');
+  if (await one('SELECT 1 FROM users WHERE google_sub=$1', [g.sub])) return bad(res, 'This Google account is already registered. Tap "Continue with Google" to sign in.');
+  const role = req.body.role === 'consultant' ? 'consultant' : req.body.role === 'parent' ? 'parent' : 'student';
+  const name = String(req.body.name || g.name).trim().slice(0, 120) || g.name;
+  let wsId = null; let wsLabel = null;
+  if (role === 'consultant') {
+    const wname = String(req.body.workspace_name || '').trim() || `${name}'s consultancy`;
+    const code = (wname.replace(/[^A-Za-z]/g, '').slice(0, 6).toUpperCase() || 'FLY') + '-' + crypto.randomInt(1000, 9999);
+    wsId = (await one('INSERT INTO workspaces (name, code) VALUES ($1,$2) RETURNING id', [wname, code])).id; wsLabel = wname;
+  } else if (role === 'student') {
+    const codeIn = String(req.body.workspace_code || '').trim();
+    const ws = codeIn ? await one('SELECT id, name FROM workspaces WHERE upper(code)=upper($1)', [codeIn]) : await brandFor(req);
+    if (codeIn && !ws) return bad(res, 'Consultant code not found. Check it or leave it empty.');
+    if (ws) { wsId = ws.id; wsLabel = ws.name; }
+  }
+  const finalRole = ADMIN_PHONES.includes(phone) ? 'admin' : role;
+  const u = await one('INSERT INTO users (name, phone, email, password_hash, role, workspace_id, google_sub) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [name, phone, g.email, await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 10), finalRole, wsId, g.sub]);
+  await q('INSERT INTO profiles (user_id, data, stage) VALUES ($1,$2,0)', [u.id, JSON.stringify({ name })]);
+  if (wsId && u.role === 'student') alertStaff(wsId, `New student joined: ${u.name} (${phone}).`).catch(() => {});
+  MAIL.signupAlert(u, { method: 'Google', workspace: wsLabel }).catch(() => {});
+  setSession(res, u); res.json({ ok: true, role: u.role });
+}));
+
+// ---------- admin password sign-in (/admin-login) ----------
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
+app.post('/api/auth/admin-login', wrap(async (req, res) => {
+  if (limit('adm:' + req.ip, 5, 15 * 60e3)) return bad(res, 'Too many attempts. Wait 15 minutes.', 429);
+  const pw = process.env.ADMIN_PASSWORD || '';
+  if (pw.length < 10) return bad(res, 'Admin password is not set up on the server (ADMIN_PASSWORD).', 503);
+  if (!crypto.timingSafeEqual(sha(req.body.password || ''), sha(pw))) { await new Promise((r) => setTimeout(r, 600)); return bad(res, 'Wrong password', 401); }
+  let u = await one("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+  if (!u) {
+    const phone = ADMIN_PHONES[0] || '0000000000';
+    u = await one('SELECT * FROM users WHERE phone=$1', [phone]);
+    if (u) { await q("UPDATE users SET role='admin' WHERE id=$1", [u.id]); u.role = 'admin'; }
+    else u = await one("INSERT INTO users (name, phone, email, password_hash, role) VALUES ('Admin',$1,$2,$3,'admin') RETURNING *", [phone, (process.env.SIGNUP_ALERT_EMAIL || 'alimail791@gmail.com').split(',')[0], await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 10)]);
+  }
+  setSession(res, u); res.json({ ok: true, role: 'admin' });
+}));
 app.post('/api/auth/logout', (req, res) => { res.clearCookie('fs_session'); res.json({ ok: true }); });
 app.get('/api/auth/me', auth(), wrap(async (req, res) => {
   const ws = req.user.workspace_id ? await one('SELECT name, code, brand_color FROM workspaces WHERE id=$1', [req.user.workspace_id]) : null;
@@ -128,7 +199,7 @@ app.get('/api/auth/me', auth(), wrap(async (req, res) => {
 }));
 
 // ---------- public ----------
-app.get('/api/public/config', (req, res) => res.json({ whatsapp: process.env.WHATSAPP_NUMBER || '', ai: !!process.env.ANTHROPIC_API_KEY, otp: !!(process.env.WA_PHONE_NUMBER_ID && process.env.WA_ACCESS_TOKEN), payments: !!(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) }));
+app.get('/api/public/config', (req, res) => res.json({ whatsapp: process.env.WHATSAPP_NUMBER || '', ai: !!process.env.ANTHROPIC_API_KEY, otp: !!(process.env.WA_PHONE_NUMBER_ID && process.env.WA_ACCESS_TOKEN), payments: !!(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET), google: process.env.GOOGLE_CLIENT_ID || '' }));
 app.get('/api/public/countries', wrap(async (req, res) => res.json(await all('SELECT country, visa_name, currency FROM country_rules ORDER BY country'))));
 app.post('/api/public/leads', wrap(async (req, res) => {
   if (limit('lead:' + req.ip, 5, 3600e3)) return bad(res, 'Too many requests', 429);
@@ -141,6 +212,7 @@ app.post('/api/public/leads', wrap(async (req, res) => {
   const score = /this month|urgent|next intake|ready/i.test(interest || '') ? 'hot' : 'warm';
   await q('INSERT INTO leads (workspace_id, name, phone, email, interest, source, score) VALUES ($1,$2,$3,$4,$5,$6,$7)', [wsId, name, phone, email || null, interest || null, source || 'website', score]);
   alertStaff(wsId, `New FlyStudies lead: ${name} (${phone}) — ${interest || 'enquiry'}`).catch(() => {});
+  MAIL.leadAlert({ name, phone, email, interest, source, score }).catch(() => {});
   res.json({ ok: true });
 }));
 app.post('/api/public/quick-match', wrap(async (req, res) => {
@@ -394,6 +466,7 @@ app.post('/api/c/team', auth('consultant', 'admin'), wrap(async (req, res) => {
 const admin = auth('admin');
 app.get('/api/admin/stats', admin, wrap(async (req, res) => res.json({
   users: await all('SELECT role, count(*)::int AS n FROM users GROUP BY role'),
+  recent: await all('SELECT u.id, u.name, u.phone, u.email, u.role, u.created_at, (u.google_sub IS NOT NULL) AS google, w.name AS workspace FROM users u LEFT JOIN workspaces w ON w.id=u.workspace_id ORDER BY u.created_at DESC LIMIT 50'),
   workspaces: await all('SELECT w.id, w.name, w.code, w.plan, w.created_at, w.custom_domain, w.requested_domain, w.domain_dns, (SELECT count(*)::int FROM users u WHERE u.workspace_id=w.id AND u.role=\'student\') AS students FROM workspaces w ORDER BY w.created_at DESC'),
   leads: await all('SELECT l.*, w.name AS workspace FROM leads l LEFT JOIN workspaces w ON w.id=l.workspace_id ORDER BY l.created_at DESC LIMIT 200'),
 })));
@@ -501,6 +574,7 @@ app.post('/api/auth/otp/verify', wrap(async (req, res) => {
     const br = await brandFor(req);
     u = await one("INSERT INTO users (name, phone, password_hash, role, workspace_id) VALUES ($1,$2,$3,$4,$5) RETURNING *", [name, phone, await bcrypt.hash(crypto.randomBytes(12).toString('hex'), 10), ADMIN_PHONES.includes(phone) ? 'admin' : 'student', br ? br.id : null]);
     await q('INSERT INTO profiles (user_id, data, stage) VALUES ($1,$2,0)', [u.id, JSON.stringify({ name })]);
+    MAIL.signupAlert(u, { method: 'WhatsApp OTP', workspace: br ? br.name : null }).catch(() => {});
   }
   setSession(res, u); res.json({ ok: true, role: u.role });
 }));
@@ -779,6 +853,9 @@ app.post('/api/me/depart/item', auth(), wrap(async (req, res) => {
 // ---------- SEO pages ----------
 const SEO = require('./seo');
 SEO.register(app, wrap);
+const BLOG = require('./blog');
+BLOG.register(app, wrap, admin);
+require('./answers').register(app, wrap);
 require('./legal').register(app);
 
 // ---------- pages ----------
@@ -801,6 +878,6 @@ async function grantFromWebhook(orderId, paymentId) { return grant(orderId, paym
 const PORT = process.env.PORT || 3000;
 if (require.main === module) {
   if (process.env.NODE_ENV === 'production' && SECRET === 'dev-only-change-me') { console.error('Set JWT_SECRET'); process.exit(1); }
-  migrate().then(() => { app.listen(PORT, () => console.log('FlyStudies on :' + PORT)); setTimeout(runReminders, 15000); setInterval(runReminders, 30 * 60e3); }).catch((e) => { console.error(e); process.exit(1); });
+  migrate().then(() => { app.listen(PORT, () => console.log('FlyStudies on :' + PORT)); setTimeout(runReminders, 15000); setInterval(runReminders, 30 * 60e3); setTimeout(BLOG.tick, 20000); setInterval(BLOG.tick, 30 * 60e3); }).catch((e) => { console.error(e); process.exit(1); });
 }
-module.exports = { app, migrate, runReminders };
+module.exports = { app, migrate, runReminders, blogTick: () => BLOG.tick() };

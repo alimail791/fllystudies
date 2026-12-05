@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in — FlyStudies</title>
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><meta property="og:image" content="https://www.flystudies.com/img/og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://www.flystudies.com/img/og.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/css/fs.css">
 </head>
 <body>
@@ -16,6 +16,18 @@
       <button class="chip" id="tReg" type="button" role="tab">Create account</button>
       <button class="chip" id="tOtp" type="button" role="tab" hidden>WhatsApp code</button>
     </div>
+
+    <div id="gWrap" class="stack" hidden style="gap:8px;align-items:stretch">
+      <div id="gBtn" style="display:flex;justify-content:center;min-height:44px"></div>
+      <div class="small muted" style="text-align:center">or use your mobile number</div>
+    </div>
+    <form id="gDone" class="stack" hidden>
+      <h1 class="h" style="font-size:24px">One last step</h1>
+      <p class="muted" id="gHello"></p>
+      <label class="f">WhatsApp mobile number<input name="phone" inputmode="numeric" autocomplete="tel" required placeholder="10-digit mobile"></label>
+      <p class="small muted">We send deadline reminders and your counsellor's updates here.</p>
+      <button class="btn" type="submit">Finish sign-up</button>
+    </form>
 
     <form id="otp" class="stack" hidden>
       <h1 class="h" style="font-size:24px">Sign in with WhatsApp</h1>
@@ -57,11 +69,35 @@
 <script src="/js/fs.js"></script>
 <script src="/js/brand.js"></script>
 <script>
+let gToken = '';
+function gInit(clientId) {
+  const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+  s.onload = () => {
+    google.accounts.id.initialize({ client_id: clientId, callback: async (resp) => {
+      try {
+        const r = await FS.api('/api/auth/google', { method: 'POST', body: { credential: resp.credential } });
+        if (r.ok) return go(r.role);
+        gToken = r.gtoken; ['login', 'reg', 'otp', 'gWrap'].forEach((m) => { document.getElementById(m).hidden = true; });
+        document.querySelector('.chips[role=tablist]').hidden = true;
+        document.getElementById('gHello').textContent = `Hi ${r.name} (${r.email}) — add your WhatsApp mobile to finish.`;
+        document.getElementById('gDone').hidden = false;
+      } catch { /* toast shown */ }
+    } });
+    google.accounts.id.renderButton(document.getElementById('gBtn'), { theme: 'outline', size: 'large', text: 'continue_with', shape: 'pill', width: 300 });
+    document.getElementById('gWrap').hidden = false;
+  };
+  document.head.appendChild(s);
+}
+document.getElementById('gDone').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const r = await FS.busy(e.submitter, () => FS.api('/api/auth/google/complete', { method: 'POST', body: { gtoken: gToken, phone: e.target.phone.value, role, workspace_code: document.querySelector('#reg [name=workspace_code]').value, workspace_name: document.querySelector('#reg [name=workspace_name]').value } }));
+  go(r.role);
+});
 const P = new URLSearchParams(location.search);
 let role = P.get('role') === 'consultant' ? 'consultant' : 'student';
 const show = (mode) => { mode = mode === true ? 'reg' : mode === false ? 'login' : mode; ['login', 'reg', 'otp'].forEach((m) => { document.getElementById(m).hidden = m !== mode; }); document.getElementById('tLogin').classList.toggle('on', mode === 'login'); document.getElementById('tReg').classList.toggle('on', mode === 'reg'); document.getElementById('tOtp').classList.toggle('on', mode === 'otp'); };
 document.getElementById('tOtp').onclick = () => show('otp');
-fetch('/api/public/config').then((r) => r.json()).then((c) => { if (c.otp) document.getElementById('tOtp').hidden = false; });
+fetch('/api/public/config').then((r) => r.json()).then((c) => { if (c.otp) document.getElementById('tOtp').hidden = false; if (c.google) gInit(c.google); });
 document.getElementById('sendOtp').onclick = async (e) => {
   const f = document.getElementById('otp'); const r = await FS.busy(e.target, () => FS.api('/api/auth/otp/send', { method: 'POST', body: { phone: f.phone.value } }));
   document.getElementById('otpStep').hidden = false; document.getElementById('otpName').hidden = r.exists; e.target.textContent = 'Resend code'; FS.toast('Code sent on WhatsApp');

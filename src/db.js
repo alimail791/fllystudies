@@ -200,6 +200,7 @@ ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS logo_mime TEXT;
 ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS tagline TEXT;
 ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS contact_phone TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS wa_alerts BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT UNIQUE;
 CREATE TABLE IF NOT EXISTS partners (
   id SERIAL PRIMARY KEY,
   type TEXT NOT NULL,              -- accommodation | loan | forex | insurance | flights | sim | other

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FlyStudies — Admin</title>
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><meta property="og:image" content="https://www.flystudies.com/img/og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://www.flystudies.com/img/og.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/css/fs.css">
 </head>
 <body>
@@ -17,6 +17,7 @@
     <a class="nav" href="#review">Expert review</a>
     <a class="nav" href="#payments">Payments</a>
     <a class="nav" href="#partners">Partners</a>
+    <a class="nav" href="#articles">Blog articles</a>
     <a class="nav" href="#leads">All leads</a>
     <div class="foot" style="margin-top:auto;padding:12px 8px 0"><button class="btn alt sm" onclick="FS.logout()">Sign out</button></div>
   </nav>
@@ -39,6 +40,8 @@ const views = {
       <div class="card"><span class="muted">Consultants &amp; counsellors</span><span class="h" style="font-size:30px">${n('consultant') + n('counsellor')}</span></div>
       <div class="card"><span class="muted">Workspaces</span><span class="h" style="font-size:30px">${d.workspaces.length}</span></div>
       <div class="card"><span class="muted">Leads</span><span class="h" style="font-size:30px">${d.leads.length}</span></div></div>
+      <div class="card"><b>Recent sign-ups</b><div class="tbl" style="border:0"><table><tr><th>Name</th><th>Role</th><th>Mobile</th><th>Email</th><th>Joined</th></tr>
+      ${(d.recent || []).map((u) => `<tr><td><b>${FS.esc(u.name)}</b>${u.workspace ? `<br><span class="small muted">${FS.esc(u.workspace)}</span>` : ''}</td><td>${FS.esc(u.role)}</td><td>${/^\d{10}$/.test(u.phone) ? `<a href="https://wa.me/91${u.phone}" target="_blank" rel="noopener">${u.phone}</a>` : '—'}</td><td class="small">${FS.esc(u.email || '—')}${u.google ? ' <span class="pill info">Google</span>' : ''}</td><td class="small">${FS.date(u.created_at)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">None yet</td></tr>'}</table></div></div>
       <div class="card"><b>Consultant workspaces</b><div class="tbl" style="border:0"><table><tr><th>Name</th><th>Code</th><th>Students</th><th>Joined</th><th>Plan</th><th>Domain</th></tr>
       ${d.workspaces.map((w) => `<tr><td><b>${FS.esc(w.name)}</b></td><td>${FS.esc(w.code)}</td><td>${w.students}</td><td>${FS.date(w.created_at)}</td><td><label class="sr" for="p${w.id}">Plan</label><select id="p${w.id}" data-ws="${w.id}" style="min-height:36px">${['trial', 'starter', 'growth', 'agency', 'paused'].map((p) => `<option ${p === w.plan ? 'selected' : ''}>${p}</option>`).join('')}</select></td>
       <td class="small">${w.custom_domain ? `<b>${FS.esc(w.custom_domain)}</b> <button class="btn alt sm" data-undom="${w.id}">Remove</button>` : w.requested_domain ? `Requested: <b>${FS.esc(w.requested_domain)}</b> <button class="btn sm" data-dom="${w.id}" data-d="${FS.esc(w.requested_domain)}">Connect</button>` : `<button class="btn alt sm" data-dom="${w.id}" data-d="">Add domain</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">None yet</td></tr>'}</table></div></div>`;
@@ -104,6 +107,23 @@ const views = {
       ${list.map((p) => `<tr><td class="small">${FS.date(p.created_at)}</td><td>${FS.esc(p.name || '—')}<br><span class="muted small">${FS.esc(p.phone || '')}</span></td><td>${FS.esc(p.product)}</td><td>₹${(p.amount_paise / 100).toLocaleString('en-IN')}</td><td><span class="pill ${p.status === 'paid' ? 'ok' : ''}">${FS.esc(p.status)}</span></td><td class="small">${FS.esc(p.payment_id || p.order_id)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No payments yet</td></tr>'}</table></div>`;
   },
 
+  async articles() {
+    const d = await FS.api('/api/admin/articles');
+    const pub = d.list.filter((a) => a.status === 'published'); const qd = d.list.filter((a) => a.status === 'queued');
+    V.innerHTML = head('Blog articles', `One article goes live every Monday 10:00 AM IST. Next: ${FS.date(d.next_slot)}. ${qd.length} in the queue${d.ai ? '; after that the AI drafts new ones.' : '. Add ANTHROPIC_API_KEY so the AI drafts more when the queue is empty.'}`, '<button class="btn sm" id="pubNow">Publish next now</button>') + `
+      <div class="tbl"><table><tr><th>Title</th><th>Status</th><th>Date</th><th></th></tr>
+      ${d.list.map((a) => `<tr><td><b>${FS.esc(a.title)}</b>${a.source === 'ai' ? ' <span class="pill info">AI</span>' : ''}<br><span class="small muted">${FS.esc(a.description)}</span></td><td><span class="pill ${a.status === 'published' ? 'ok' : a.status === 'hidden' ? 'bad' : ''}">${a.status}</span></td><td class="small">${a.published_at ? FS.date(a.published_at) : '—'}</td>
+      <td class="small" style="white-space:nowrap">${a.status === 'published' ? `<a href="/blog/${a.slug}" target="_blank">View</a> · <a href="#" data-ast="${a.id}" data-to="hidden">Unpublish</a>` : `<a href="#" data-ast="${a.id}" data-to="published">Publish</a>`} · <a href="#" data-aed="${a.id}">Edit</a></td></tr>`).join('')}</table></div>
+      <details class="card" style="margin-top:14px"><summary><b>Add your own article to the queue</b></summary><form id="af" class="stack" style="margin-top:10px"><label class="f">Title<input name="title" required></label><label class="f">Short description (for Google, 130–160 characters)<input name="description" required maxlength="170"></label><label class="f">Body (HTML: &lt;p&gt;, &lt;h2&gt;, &lt;ul&gt;&lt;li&gt;)<textarea name="body" required style="min-height:220px"></textarea></label><button class="btn">Add to queue</button></form></details>`;
+    $('#pubNow').onclick = async (e) => { const r = await FS.busy(e.target, () => FS.api('/api/admin/articles/publish-next', { method: 'POST' })); FS.toast(r.ok ? 'Published: ' + r.article.title : 'Nothing in the queue'); views.articles(); };
+    V.querySelectorAll('[data-ast]').forEach((b) => b.onclick = async (e) => { e.preventDefault(); await FS.api('/api/admin/articles/' + b.dataset.ast, { method: 'PUT', body: { status: b.dataset.to } }); views.articles(); });
+    V.querySelectorAll('[data-aed]').forEach((b) => b.onclick = async (e) => {
+      e.preventDefault(); const a = await FS.api('/api/admin/articles/' + b.dataset.aed); const dlg = $('#dlg');
+      dlg.innerHTML = `<form method="dialog" class="stack" style="min-width:min(760px,90vw)" id="ae"><h2>Edit article</h2><label class="f">Title<input name="title" value="${FS.esc(a.title)}"></label><label class="f">Description<input name="description" value="${FS.esc(a.description)}"></label><label class="f">Body (HTML)<textarea name="body" style="min-height:320px">${FS.esc(a.body)}</textarea></label><div class="row"><button class="btn alt" value="cancel">Cancel</button><button class="btn" id="aeS">Save</button></div></form>`;
+      dlg.showModal(); $('#aeS').onclick = async (ev) => { ev.preventDefault(); await FS.api('/api/admin/articles/' + a.id, { method: 'PUT', body: FS.form($('#ae')) }); dlg.close(); FS.toast('Saved'); views.articles(); };
+    });
+    $('#af').onsubmit = async (e) => { e.preventDefault(); await FS.api('/api/admin/articles', { method: 'POST', body: FS.form(e.target) }); FS.toast('Added to queue'); views.articles(); };
+  },
   async partners() {
     const list = await FS.api('/api/admin/partners');
     const T = ['accommodation', 'loan', 'forex', 'insurance', 'flights', 'sim', 'other'];
@@ -160,7 +180,7 @@ async function route() {
   V.innerHTML = '<div class="empty">Loading…</div>';
   try { await (views[name] || views.overview)(); } catch (e) { if (e.message !== 'auth') V.innerHTML = `<div class="card empty">${FS.esc(e.message)}</div>`; }
 }
-FS.api('/api/auth/me').then((me) => { if (me.user.role !== 'admin') { location.href = '/app'; return; } window.addEventListener('hashchange', route); route(); });
+FS.api('/api/auth/me').then((me) => { if (me.user.role !== 'admin') { location.href = '/admin-login'; return; } window.addEventListener('hashchange', route); route(); });
 </script>
 </body>
 </html>
