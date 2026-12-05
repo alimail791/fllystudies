@@ -5,7 +5,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "test": "node test/e2e.js && node test/e2e-modules.js && node test/e2e-v3.js && node test/e2e-seo.js && node test/e2e-auth.js && node test/e2e-blog.js"
+    "test": "node test/e2e.js && node test/e2e-modules.js && node test/e2e-v3.js && node test/e2e-seo.js && node test/e2e-auth.js && node test/e2e-blog.js && node test/e2e-reset.js"
   },
   "author": "",
   "license": "ISC",

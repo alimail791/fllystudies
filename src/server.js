@@ -176,6 +176,48 @@ app.post('/api/auth/google/complete', wrap(async (req, res) => {
   setSession(res, u); res.json({ ok: true, role: u.role });
 }));
 
+// ---------- forgot password ----------
+// 1) WhatsApp code: /api/auth/otp/send (existing) → /api/auth/reset-password {phone, code, password}
+// 2) Email link (needs RESEND_API_KEY): /api/auth/forgot-email {email} → link valid 30 min, once
+//    (the token carries a fingerprint of the current password hash) → /api/auth/reset-password-link {t, password}
+const pwPrint = (hash) => crypto.createHash('sha256').update(String(hash)).digest('hex').slice(0, 16);
+const SITE_URL = () => (process.env.PUBLIC_URL || 'https://www.flystudies.com').replace(/\/$/, '');
+app.post('/api/auth/reset-password', wrap(async (req, res) => {
+  const phone = cleanPhone(req.body.phone); const code = String(req.body.code || '').trim(); const pw = String(req.body.password || '');
+  if (pw.length < 6) return bad(res, 'New password must be 6+ characters');
+  const o = await one('SELECT * FROM otps WHERE phone=$1', [phone]);
+  if (!o || new Date(o.expires_at) < new Date()) return bad(res, 'Code expired. Ask for a new one.');
+  if (o.attempts >= 5) return bad(res, 'Too many wrong tries. Ask for a new code.', 429);
+  if (!(await bcrypt.compare(code, o.code_hash))) { await q('UPDATE otps SET attempts=attempts+1 WHERE phone=$1', [phone]); return bad(res, 'Wrong code', 401); }
+  const u = await one('SELECT * FROM users WHERE phone=$1', [phone]);
+  if (!u) return bad(res, 'No account with this mobile. Create one instead.', 404);
+  await q('DELETE FROM otps WHERE phone=$1', [phone]);
+  await q('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(pw, 10), u.id]);
+  setSession(res, u); res.json({ ok: true, role: u.role });
+}));
+app.post('/api/auth/forgot-email', wrap(async (req, res) => {
+  if (limit('fe:' + req.ip, 5, 3600e3)) return bad(res, 'Too many requests. Try again later.', 429);
+  const email = String(req.body.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return bad(res, 'Enter the email on your account');
+  if (!MAIL.enabled()) return bad(res, 'Email reset is not available yet. Please use the WhatsApp code.');
+  const u = await one('SELECT id, name, password_hash FROM users WHERE lower(email)=$1 ORDER BY id LIMIT 1', [email]);
+  if (u && !limit('fe:' + email, 3, 3600e3)) {
+    const t = jwt.sign({ rid: u.id, fp: pwPrint(u.password_hash) }, SECRET, { expiresIn: '30m' });
+    const link = `${SITE_URL()}/reset-password?t=${encodeURIComponent(t)}`;
+    MAIL.send({ to: email, subject: 'Reset your FlyStudies password', html: `<div style="font-family:Arial,sans-serif;max-width:520px"><p>Hi ${MAIL.esc(String(u.name).split(' ')[0])},</p><p>Tap below to set a new FlyStudies password. The link works once, for 30 minutes.</p><p><a href="${link}" style="display:inline-block;background:#1D4ED8;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:700">Set a new password</a></p><p style="font-size:13px;color:#666">Didn't ask for this? Ignore this email; your password stays the same.</p></div>` }).catch(() => {});
+  }
+  res.json({ ok: true }); // same answer whether or not the email exists
+}));
+app.post('/api/auth/reset-password-link', wrap(async (req, res) => {
+  const pw = String(req.body.password || '');
+  if (pw.length < 6) return bad(res, 'New password must be 6+ characters');
+  let p; try { p = jwt.verify(String(req.body.t || ''), SECRET); } catch { return bad(res, 'This link has expired. Ask for a new one.', 401); }
+  const u = await one('SELECT * FROM users WHERE id=$1', [p.rid]);
+  if (!u || pwPrint(u.password_hash) !== p.fp) return bad(res, 'This link was already used. Ask for a new one.', 401);
+  await q('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(pw, 10), u.id]);
+  setSession(res, u); res.json({ ok: true, role: u.role });
+}));
+
 // ---------- admin password sign-in (/admin-login) ----------
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
 app.post('/api/auth/admin-login', wrap(async (req, res) => {

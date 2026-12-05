@@ -5,4 +5,6 @@ Disallow: /consultant
 Disallow: /admin
 Disallow: /parent
 Disallow: /api/
+Disallow: /reset-password
+Disallow: /admin-login
 Sitemap: https://www.flystudies.com/sitemap.xml

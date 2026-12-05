@@ -46,6 +46,24 @@
       <label class="f">Mobile number<input name="phone" inputmode="numeric" autocomplete="tel" required placeholder="10-digit mobile"></label>
       <label class="f">Password<input name="password" type="password" autocomplete="current-password" required></label>
       <button class="btn" type="submit">Sign in</button>
+      <a href="#" id="toForgot" class="small" style="text-align:center">Forgot password?</a>
+    </form>
+
+    <form id="forgot" class="stack" hidden>
+      <h1 class="h" style="font-size:24px">Reset your password</h1>
+      <div id="fWa" class="stack">
+        <label class="f">Mobile number<input name="phone" inputmode="numeric" autocomplete="tel" placeholder="10-digit mobile"></label>
+        <button class="btn" type="button" id="fSend">Send code on WhatsApp</button>
+        <div id="fStep" class="stack" hidden>
+          <label class="f">6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+          <label class="f">New password (6+ characters)<input name="password" type="password" autocomplete="new-password" minlength="6"></label>
+          <button class="btn" type="submit">Save new password</button>
+        </div>
+      </div>
+      <details class="small"><summary>No WhatsApp? Get a reset link by email</summary>
+        <div class="stack" style="margin-top:10px"><label class="f">Email on your account<input name="email" type="email" autocomplete="email"></label><button class="btn alt" type="button" id="fEmail">Email me a link</button></div>
+      </details>
+      <a href="#" id="backLogin" class="small" style="text-align:center">Back to sign in</a>
     </form>
 
     <form id="reg" class="stack" hidden>
@@ -96,19 +114,29 @@ document.getElementById('gDone').addEventListener('submit', async (e) => {
 });
 const P = new URLSearchParams(location.search);
 let role = P.get('role') === 'consultant' ? 'consultant' : 'student';
-const show = (mode) => { mode = mode === true ? 'reg' : mode === false ? 'login' : mode; ['login', 'reg', 'otp'].forEach((m) => { document.getElementById(m).hidden = m !== mode; }); document.getElementById('tLogin').classList.toggle('on', mode === 'login'); document.getElementById('tReg').classList.toggle('on', mode === 'reg'); document.getElementById('tOtp').classList.toggle('on', mode === 'otp'); };
+const show = (mode) => { mode = mode === true ? 'reg' : mode === false ? 'login' : mode; ['login', 'reg', 'otp', 'forgot'].forEach((m) => { document.getElementById(m).hidden = m !== mode; }); document.getElementById('tLogin').classList.toggle('on', mode === 'login'); document.getElementById('tReg').classList.toggle('on', mode === 'reg'); document.getElementById('tOtp').classList.toggle('on', mode === 'otp'); };
 document.getElementById('tOtp').onclick = () => show('otp');
-fetch('/api/public/config').then((r) => r.json()).then((c) => { if (c.otp) document.getElementById('tOtp').hidden = false; if (c.google) gInit(c.google); });
+fetch('/api/public/config').then((r) => r.json()).then((c) => { if (c.otp) document.getElementById('tOtp').hidden = false; else { document.getElementById('fWa').hidden = true; document.querySelector('#forgot details').open = true; } if (c.google) gInit(c.google); });
 document.getElementById('sendOtp').onclick = async (e) => {
   const f = document.getElementById('otp'); const r = await FS.busy(e.target, () => FS.api('/api/auth/otp/send', { method: 'POST', body: { phone: f.phone.value } }));
   document.getElementById('otpStep').hidden = false; document.getElementById('otpName').hidden = r.exists; e.target.textContent = 'Resend code'; FS.toast('Code sent on WhatsApp');
 };
 document.getElementById('otp').addEventListener('submit', async (e) => { e.preventDefault(); const r = await FS.busy(e.submitter, () => FS.api('/api/auth/otp/verify', { method: 'POST', body: FS.form(e.target) })); if (r.need_name) { document.getElementById('otpName').hidden = false; FS.toast('Enter your name to create your account'); return; } go(r.role); });
 document.getElementById('tLogin').onclick = () => show(false);
+document.getElementById('toForgot').onclick = (e) => { e.preventDefault(); const f = document.getElementById('forgot'); f.phone.value = document.querySelector('#login [name=phone]').value; show('forgot'); };
+document.getElementById('backLogin').onclick = (e) => { e.preventDefault(); show(false); };
+document.getElementById('fSend').onclick = async (e) => {
+  const f = document.getElementById('forgot');
+  const r = await FS.busy(e.target, () => FS.api('/api/auth/otp/send', { method: 'POST', body: { phone: f.phone.value } }));
+  if (!r.exists) { FS.toast('No account with this mobile. Create one instead.'); return; }
+  document.getElementById('fStep').hidden = false; e.target.textContent = 'Resend code'; FS.toast('Code sent on WhatsApp');
+};
+document.getElementById('forgot').addEventListener('submit', async (e) => { e.preventDefault(); const f = e.target; const r = await FS.busy(e.submitter, () => FS.api('/api/auth/reset-password', { method: 'POST', body: { phone: f.phone.value, code: f.code.value, password: f.password.value } })); FS.toast('Password changed'); go(r.role); });
+document.getElementById('fEmail').onclick = async (e) => { const f = document.getElementById('forgot'); await FS.busy(e.target, () => FS.api('/api/auth/forgot-email', { method: 'POST', body: { email: f.email.value } })); FS.toast('If that email is on an account, a reset link is on its way. Check spam too.'); };
 document.getElementById('tReg').onclick = () => show(true);
 const setRole = (r) => { role = r; document.querySelectorAll('[data-role]').forEach(b => b.classList.toggle('on', b.dataset.role === r)); document.getElementById('codeWrap').hidden = r !== 'student'; document.getElementById('wsWrap').hidden = r !== 'consultant'; document.getElementById('parentNote').hidden = r !== 'parent'; };
 document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => setRole(b.dataset.role));
-setRole(role); show(P.get('mode') === 'register');
+setRole(role); show(P.get('mode') === 'forgot' ? 'forgot' : P.get('mode') === 'register');
 if (P.get('code')) document.querySelector('[name=workspace_code]').value = P.get('code');
 const go = (r) => { const next = P.get('next'); location.href = next && next.startsWith('/') ? next : (r === 'admin' ? '/admin' : r === 'parent' ? '/parent' : ['consultant','counsellor'].includes(r) ? '/consultant' : '/app'); };
 document.getElementById('login').addEventListener('submit', async (e) => { e.preventDefault(); const r = await FS.busy(e.submitter, () => FS.api('/api/auth/login', { method: 'POST', body: FS.form(e.target) })); go(r.role); });
