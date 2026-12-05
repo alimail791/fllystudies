@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Admin sign-in — FlyStudies</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fs.css">
+</head>
+<body>
+<main class="wrap" style="max-width:420px;padding-top:56px;padding-bottom:40px">
+  <a href="/" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);margin-bottom:22px"><span class="logo">FS</span><b class="h" style="font-size:22px">FlyStudies Admin</b></a>
+  <form id="f" class="card stack" style="padding:22px">
+    <h1 class="h" style="font-size:24px">Admin sign-in</h1>
+    <label class="f">Admin password<input name="password" type="password" autocomplete="current-password" required autofocus></label>
+    <button class="btn" type="submit">Open admin</button>
+    <p class="small muted">Only for the FlyStudies owner. Students and consultants sign in at <a href="/login">/login</a>.</p>
+  </form>
+</main>
+<script src="/js/fs.js"></script>
+<script>
+fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : null).then((m) => { if (m && m.user.role === 'admin') location.replace('/admin'); }).catch(() => {});
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await FS.busy(e.submitter, () => FS.api('/api/auth/admin-login', { method: 'POST', body: FS.form(e.target) }));
+  location.replace('/admin');
+});
+</script>
+</body>
+</html>

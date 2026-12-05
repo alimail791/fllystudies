@@ -5,7 +5,7 @@ const FS = {
     if (o.body && !(o.body instanceof FormData)) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(o.body); }
     const r = await fetch(path, o);
     let j = null; try { j = await r.json(); } catch { /* not json */ }
-    if (r.status === 401 && !location.pathname.startsWith('/login')) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash); throw new Error('auth'); }
+    if (r.status === 401 && !location.pathname.startsWith('/login') && !location.pathname.startsWith('/admin-login')) { location.href = location.pathname.startsWith('/admin') ? '/admin-login' : '/login?next=' + encodeURIComponent(location.pathname + location.hash); throw new Error('auth'); }
     if (r.status === 402 && j && j.upgrade) { FS.upgrade(j.error); const e = new Error(j.error); e.upgrade = true; throw e; }
     if (!r.ok) { const e = new Error((j && j.error) || 'Request failed'); FS.toast(e.message); throw e; }
     return j;

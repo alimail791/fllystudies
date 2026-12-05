@@ -24,6 +24,11 @@ AI one-stop study-abroad platform for Indian students and education consultants.
 | `WA_OTP_TEMPLATE` | optional | Approved AUTHENTICATION template name (default `flystudies_otp`) |
 | `WA_ALERT_TEMPLATE` | optional | Approved UTILITY template with one body variable (default `flystudies_alert`) |
 | `WA_TEMPLATE_LANG` | optional | Template language code (default `en`) |
+| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | for email | Resend (HTTPS) for owner alerts; sender must be on a domain verified in Resend |
+| `SIGNUP_ALERT_EMAIL` | optional | Who gets new-registration, enquiry and new-article emails (default alimail791@gmail.com) |
+| `ADMIN_PASSWORD` | for /admin-login | 10+ characters; opens Admin with a password |
+| `GOOGLE_CLIENT_ID` | for Google sign-in | OAuth Web client ID; add https://www.flystudies.com and https://flystudies.com to its Authorized JavaScript origins |
+| `INDEXNOW_KEY` | optional | IndexNow key (a default is built in) |
 | `RAILWAY_API_TOKEN` | optional | Lets Admin connect consultant domains on Railway automatically (otherwise add them in Railway by hand) |
 
 ## Run locally
@@ -51,3 +56,11 @@ npm test   # end-to-end checks (drops and recreates the schema of the DB in DATA
 
 ## Next ideas
 Own-domain white-label for consultants, university application auto-fill, accommodation partners, Senda campaigns.
+
+## v4 (Dec 2026)
+- Logo + social kit (public/img), favicon, link-preview image.
+- Owner emails: every new registration (password, WhatsApp OTP, Google) and website enquiry.
+- Admin password sign-in at /admin-login; Admin shows recent sign-ups.
+- Continue with Google on /login (new users add their WhatsApp mobile once).
+- Blog (/blog, RSS): 12 hand-written articles, one published every Monday 10:00 IST; then AI drafts from a topic list (needs ANTHROPIC_API_KEY). IndexNow ping + owner email with share links on each publish. Admin → Blog articles to edit/publish/add.
+- AI-search pages: /cheapest-countries-to-study-abroad-for-indian-students, /compare and /compare/<a>-vs-<b>, /answers/*, /llms.txt.

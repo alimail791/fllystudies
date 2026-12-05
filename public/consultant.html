@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FlyStudies — Consultant panel</title>
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><meta property="og:image" content="https://www.flystudies.com/img/og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://www.flystudies.com/img/og.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/css/fs.css">
 </head>
 <body>
@@ -185,7 +185,7 @@ async function boot() {
   if (!me.workspace) { V.innerHTML = '<div class="card empty">Your account is not linked to a consultancy yet.</div>'; return; }
   $('#wsName').textContent = me.workspace.name; $('#who').textContent = me.user.name;
   $('#wsLogo').textContent = me.workspace.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
-  $('#wsLogo').style.background = me.workspace.brand_color || ''; $('#wsLogo').style.color = '#fff';
+  $('#wsLogo').style.background = me.workspace.brand_color || '#1D4ED8'; $('#wsLogo').style.color = '#fff';
 }
 boot().then(() => { window.addEventListener('hashchange', route); route(); });
 </script>

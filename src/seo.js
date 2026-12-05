@@ -45,13 +45,13 @@ function page({ title, desc, path, h1, crumbs = [], body, jsonld = [] }) {
   return `<!doctype html><html lang="en-IN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title><meta name="description" content="${esc(desc)}"><link rel="canonical" href="${esc(url)}">
 <meta property="og:type" content="article"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}"><meta property="og:url" content="${esc(url)}"><meta property="og:site_name" content="FlyStudies">
-<meta name="theme-color" content="#0F1B2D"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/css/fs.css">
+<meta name="theme-color" content="#0F1B2D"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><meta property="og:image" content="https://www.flystudies.com/img/og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://www.flystudies.com/img/og.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="stylesheet" href="/css/fs.css">
 <style>.seo h2{font-size:24px;margin:28px 0 10px}.seo h3{font-size:18px;margin:18px 0 6px}.seo p,.seo li{color:#334155;font-size:16px;line-height:1.65}.seo ul{padding-left:20px;margin:6px 0}.crumb{font-size:13px;color:#4B5563}.crumb a{color:#4B5563}.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.kv div{background:#fff;border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px}.kv span{display:block;font-size:12px;color:#4B5563}.kv b{font-size:17px}.cta{background:#0F1B2D;color:#fff;border-radius:16px;padding:22px;display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;margin:26px 0}.cta p{color:#CBD5E1;margin:4px 0 0}.links a{display:inline-block;margin:0 10px 8px 0}</style>
 ${[bc, ...jsonld].map((j) => `<script type="application/ld+json">${JSON.stringify(j).replace(/</g, '\\u003c')}</script>`).join('')}
 </head><body>
 <header style="background:#fff;border-bottom:1px solid var(--line)"><div class="wrap row" style="min-height:64px">
 <a href="/" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink)"><span class="logo">FS</span><b class="h" style="font-size:20px">FlyStudies</b></a>
-<nav aria-label="Main" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><a href="/courses" style="color:var(--ink);font-weight:600;font-size:14px;text-decoration:none">Courses</a><a href="/guides" style="color:var(--ink);font-weight:600;font-size:14px;text-decoration:none">Guides</a><a class="btn sm" href="/login?mode=register">Start free</a></nav></div></header>
+<nav aria-label="Main" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><a href="/courses" style="color:var(--ink);font-weight:600;font-size:14px;text-decoration:none">Courses</a><a href="/guides" style="color:var(--ink);font-weight:600;font-size:14px;text-decoration:none">Guides</a><a href="/blog" style="color:var(--ink);font-weight:600;font-size:14px;text-decoration:none">Blog</a><a class="btn sm" href="/login?mode=register">Start free</a></nav></div></header>
 <main class="wrap seo" style="padding-top:20px;padding-bottom:40px;max-width:980px">
 <nav class="crumb" aria-label="Breadcrumb"><a href="/">Home</a>${crumbs.map((c, i) => ` › ${i === crumbs.length - 1 ? esc(c.name) : `<a href="${esc(c.path)}">${esc(c.name)}</a>`}`).join('')}</nav>
 <h1 style="font-size:clamp(28px,4vw,40px);margin:12px 0 8px">${esc(h1 || title.replace(/ \| FlyStudies$/, ''))}</h1>
@@ -60,6 +60,7 @@ ${body}
 <footer style="background:var(--ink);color:#CBD5E1;padding:28px 0;font-size:14px"><div class="wrap stack" style="gap:10px">
 <div class="links">${Object.entries(COUNTRY).map(([s, c]) => `<a style="color:#CBD5E1" href="/study-in-${s}">Study in ${esc(c.short)}</a>`).join('')}</div>
 <div class="links">${Object.entries(COUNTRY).map(([s, c]) => `<a style="color:#CBD5E1" href="/visa-funds/${s}">${esc(c.short)} visa funds</a>`).join('')}<a style="color:#CBD5E1" href="/guides">All guides</a></div>
+<div class="links"><a style="color:#CBD5E1" href="/blog">Blog</a><a style="color:#CBD5E1" href="/cheapest-countries-to-study-abroad-for-indian-students">Cheapest countries</a><a style="color:#CBD5E1" href="/compare">Compare countries</a><a style="color:#CBD5E1" href="/answers">Questions answered</a><a style="color:#CBD5E1" href="https://raiseacademy.in/portfolio" rel="noopener">A Raise Academy product</a></div>
 <div class="links"><a style="color:#CBD5E1" href="/terms">Terms</a><a style="color:#CBD5E1" href="/privacy">Privacy</a><a style="color:#CBD5E1" href="/refund-policy">Refunds &amp; cancellation</a><a style="color:#CBD5E1" href="/delivery-policy">Delivery</a><a style="color:#CBD5E1" href="/contact">Contact</a></div>
 <span>© ${new Date().getFullYear()} FlyStudies · Fees and rules change; always confirm on the university and official government websites. We never promise admission or visa.</span></div></footer>
 </body></html>`;
@@ -258,12 +259,14 @@ function guidesIndex() {
 }
 
 // ---------- sitemap ----------
+const extraUrls = []; // async () => ['/path', ...] from blog.js and answers.js
 async function sitemap() {
   const d = await data(); const today = new Date().toISOString().slice(0, 10);
   const urls = ['/', '/courses', '/guides', '/terms', '/privacy', '/refund-policy', '/delivery-policy', '/contact', ...Object.keys(GUIDES).map((s) => '/guides/' + s)];
   Object.keys(COUNTRY).forEach((s) => { if (d.courses.some((c) => c.cslug === s) || d.rules[COUNTRY[s].name]) urls.push('/study-in-' + s); if (d.rules[COUNTRY[s].name]) urls.push('/visa-funds/' + s); });
   const combos = new Set(); d.courses.forEach((c) => { if (c.fslug && c.cslug) combos.add(`/masters/${c.fslug}-in-${c.cslug}`); });
   urls.push(...combos, ...new Set(d.courses.map((c) => '/university/' + c.uslug)), ...[...d.bySlug.keys()].map((k) => '/course/' + k));
+  for (const fn of extraUrls) urls.push(...(await fn()));
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${[...new Set(urls)].map((u) => `  <url><loc>${SITE}${u}</loc><lastmod>${today}</lastmod></url>`).join('\n')}\n</urlset>\n`;
 }
 
@@ -284,4 +287,4 @@ function register(app, wrap) {
   app.get('/guides/:slug', wrap(async (req, res) => send(res, await guidePage(req.params.slug))));
 }
 
-module.exports = { register, clearSeoCache, sitemap, page, _internal: { courseSlug, COUNTRY, FIELDS } };
+module.exports = { register, clearSeoCache, sitemap, page, extraUrls, data, cta, faqHtml, faqLd, esc, lakh, fundsFor, SITE, COUNTRY, FIELDS, _internal: { courseSlug, COUNTRY, FIELDS } };

@@ -42,7 +42,7 @@ table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;font
 .shell{display:flex;flex-wrap:wrap;min-height:100vh}
 .side{flex:1 1 230px;max-width:250px;background:var(--ink);color:#fff;padding:18px 12px;display:flex;flex-direction:column;gap:4px}
 .side .brand{display:flex;align-items:center;gap:10px;padding:2px 8px 16px;color:#fff;text-decoration:none}
-.logo{width:36px;height:36px;border-radius:10px;background:var(--amber);color:var(--ink);display:flex;align-items:center;justify-content:center;font:700 15px 'Space Grotesk',sans-serif}
+.logo{width:36px;height:36px;border-radius:10px;background:var(--ink) url(/img/logo-icon.svg) center/cover no-repeat;color:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;font:700 15px 'Space Grotesk',sans-serif}
 .side a.nav{display:flex;align-items:center;gap:10px;min-height:42px;padding:0 12px;border-radius:10px;color:#E2E8F0;text-decoration:none;font-weight:600;font-size:14px}
 .side a.nav:hover{background:rgba(255,255,255,.08);color:#fff}.side a.nav.on{background:var(--blue);color:#fff}
 .main{flex:999 1 560px;min-width:0;padding:24px;display:flex;flex-direction:column;gap:18px}

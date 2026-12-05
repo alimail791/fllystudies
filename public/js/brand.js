@@ -15,6 +15,7 @@ window.FSApplyBrand = async (forceCode) => {
   }
   document.querySelectorAll('[data-brand-name]').forEach((el) => { el.textContent = brand.name; });
   document.querySelectorAll('[data-brand-logo]').forEach((el) => {
+    el.style.backgroundImage = 'none';
     if (brand.logo) { el.innerHTML = ''; const img = document.createElement('img'); img.src = brand.logo; img.alt = brand.name + ' logo'; img.style.cssText = 'width:100%;height:100%;object-fit:contain;border-radius:10px;background:#fff'; el.appendChild(img); }
     else { el.textContent = brand.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase(); el.style.background = brand.color || ''; el.style.color = '#fff'; }
   });
