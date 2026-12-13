@@ -1,7 +1,6 @@
 // FlyStudies → Raise CRM (product "flystudies"). Read-only. See crmSync.js.
-// Direct students and parents (not those who belong to a consultant's workspace —
-// those are the consultant's own clients), plus consultants/counsellors with their
-// workspace plan.
+// Direct students and parents, consultants/counsellors with their workspace plan,
+// and consultants' own clients (counted, but never put on our message lists).
 const { all } = require('./db');
 const { createCrmSync } = require('./crmSync');
 
@@ -20,7 +19,7 @@ async function collect() {
   const out = [];
   for (const u of rows) {
     const b2b = u.role === 'consultant' || u.role === 'counsellor';
-    if (!b2b && u.workspace_id) continue; // a consultant's client
+    const client = !b2b && !!u.workspace_id; // a consultant's own client: counted, never messaged by us
     let status = 'lead';
     let plan = null;
     let expires = null;
@@ -35,14 +34,15 @@ async function collect() {
       phone: u.phone,
       name: u.name,
       email: u.email,
-      role: b2b ? 'consultant' : u.role,
+      role: b2b ? 'consultant' : client ? 'consultant-client' : u.role,
       product: 'flystudies',
       status,
       plan,
       amount_inr: u.total_paise ? Number(u.total_paise) / 100 : null,
       expires_at: expires,
       last_active_at: u.last_paid || u.profile_updated || u.created_at,
-      segment: b2b ? String(u.ws_name || '').slice(0, 60) || 'consultant' : u.role,
+      segment: b2b || client ? String(u.ws_name || '').slice(0, 60) || (b2b ? 'consultant' : 'client') : u.role,
+      ...(client ? { consent_whatsapp: false } : {}),
       external_id: `user-${u.id}`,
       opted_out: u.wa_alerts === false
     });
