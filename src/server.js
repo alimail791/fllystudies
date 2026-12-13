@@ -933,6 +933,6 @@ async function grantFromWebhook(orderId, paymentId) { return grant(orderId, paym
 const PORT = process.env.PORT || 3000;
 if (require.main === module) {
   if (process.env.NODE_ENV === 'production' && SECRET === 'dev-only-change-me') { console.error('Set JWT_SECRET'); process.exit(1); }
-  migrate().then(() => { app.listen(PORT, () => console.log('FlyStudies on :' + PORT)); setTimeout(runReminders, 15000); setInterval(runReminders, 30 * 60e3); setTimeout(BLOG.tick, 20000); setInterval(BLOG.tick, 30 * 60e3); }).catch((e) => { console.error(e); process.exit(1); });
+  migrate().then(() => { app.listen(PORT, () => console.log('FlyStudies on :' + PORT)); try { require('./crm').start(); } catch (e) { console.error('CRM sync start failed:', e.message); } setTimeout(runReminders, 15000); setInterval(runReminders, 30 * 60e3); setTimeout(BLOG.tick, 20000); setInterval(BLOG.tick, 30 * 60e3); }).catch((e) => { console.error(e); process.exit(1); });
 }
 module.exports = { app, migrate, runReminders, blogTick: () => BLOG.tick() };
