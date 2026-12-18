@@ -308,7 +308,7 @@ const views = {
   async plans() {
     const b = await FS.api('/api/billing/status');
     const has = (p) => b.owned.includes(p);
-    const DESC = { sop: 'Unlimited AI drafts and checks for SOP, LOR, resume and gap letters.', sop_expert: 'SOP pack plus a review by a human expert before you submit.', visa: 'Visa red-flag scan, unlimited AI document reading and mock interviews.', journey: 'Everything above, self-serve, from profile to departure.', journey_assisted: 'Full journey plus a dedicated counsellor on WhatsApp.' };
+    const DESC = { sop_one: 'Write one SOP, LOR or resume: 5 more AI drafts and checks. Once per student.', sop: 'Unlimited AI drafts and checks for SOP, LOR, resume and gap letters.', sop_expert: 'SOP pack plus a review by a human expert before you submit.', visa: 'Visa red-flag scan, unlimited AI document reading and mock interviews.', journey: 'Everything above, self-serve, from profile to departure.', journey_assisted: 'Full journey plus a dedicated counsellor on WhatsApp.' };
     V.innerHTML = head('Packs & plans', b.covered_by_consultant ? 'Your consultant covers your FlyStudies features.' : 'Start free. Upgrade only for what you need.') + `
       <div class="card"><b>Free</b><p class="small">${b.free.ai_drafts} AI SOP drafts · ${b.free.doc_reads} AI document reads · ${b.free.interviews} mock interview · all checklists, course match, funds calculator.</p>
         <p class="muted small">Used so far: ${b.usage.ai_draft || 0} drafts · ${b.usage.doc_read || 0} reads · ${b.usage.interview || 0} interviews</p></div>

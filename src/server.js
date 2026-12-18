@@ -354,7 +354,8 @@ app.post('/api/me/sops', auth(), wrap(async (req, res) => {
 app.post('/api/me/sops/draft', auth(), wrap(async (req, res) => {
   const p = (await one('SELECT data FROM profiles WHERE user_id=$1', [req.user.id]) || {}).data || {};
   if (limit('draft:' + req.user.id, 20, 86400e3)) return bad(res, 'Daily draft limit reached', 429);
-  if (!(await gate(req, res, 'ai_draft', BILL.FREE.ai_drafts, ['sop', 'journey'], 'AI drafts'))) return;
+  const oneDoc = (await hasAny(req.user.id, ['sop_one'])) ? BILL.ONE_DOC_DRAFTS : 0; // ₹499 one-document pack
+  if (!(await gate(req, res, 'ai_draft', BILL.FREE.ai_drafts + oneDoc, ['sop', 'journey'], 'AI drafts'))) return;
   const out = await AI.draftSop(req.body.answers || {}, req.body.target || '', p);
   await bump(req.user.id, 'ai_draft');
   res.json(out);

@@ -2,6 +2,8 @@
 const crypto = require('crypto');
 
 const PRODUCTS = {
+  // Entry pack (Dec 2026): 5 more AI drafts — enough for one document. Once per student.
+  sop_one: { name: 'One document (AI)', amount: 49900, who: 'student', grants: ['sop_one'] },
   sop: { name: 'SOP / LOR / Resume pack (AI)', amount: 199900, who: 'student', grants: ['sop'] },
   sop_expert: { name: 'SOP pack + expert review', amount: 399900, who: 'student', grants: ['sop', 'sop_expert'] },
   visa: { name: 'Visa pack', amount: 499900, who: 'student', grants: ['visa'] },
@@ -14,6 +16,8 @@ const PRODUCTS = {
 const PLAN_LIMITS = { trial: 15, starter: 40, growth: 150, agency: 600, paused: 0 };
 // What free users get before a pack is needed.
 const FREE = { ai_drafts: 2, doc_reads: 3, interviews: 1 };
+// Extra AI drafts the one-document pack (sop_one) adds on top of the free ones.
+const ONE_DOC_DRAFTS = 5;
 
 const keys = () => ({ id: process.env.RAZORPAY_KEY_ID, secret: process.env.RAZORPAY_KEY_SECRET, webhook: process.env.RAZORPAY_WEBHOOK_SECRET });
 const enabled = () => !!(keys().id && keys().secret);
@@ -41,4 +45,4 @@ function verifyWebhook(rawBody, signature) {
   return safeEq(h, signature);
 }
 
-module.exports = { PRODUCTS, PLAN_LIMITS, FREE, enabled, createOrder, verifyPayment, verifyWebhook, keyId: () => keys().id };
+module.exports = { PRODUCTS, PLAN_LIMITS, FREE, enabled, createOrder, verifyPayment, verifyWebhook, keyId: () => keys().id, ONE_DOC_DRAFTS };
